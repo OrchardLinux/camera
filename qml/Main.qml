@@ -10,8 +10,9 @@ import Omacam
 
 Window {
     id: window
-    width: 414
-    height: 872
+    // The whole screen to start with (the compositor maximizes it anyway).
+    width: Screen.width > 0 ? Screen.width : 414
+    height: Screen.height > 0 ? Screen.height : 872
     visible: true
     color: "black"
     title: "Camera"
