@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.21)
+project(omacam VERSION 0.1.0 DESCRIPTION "Camera for Omarchy A" LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(GNUInstallDirs)
+
+option(OMACAM_BUILD_APP "Build the app (needs Qt Quick and Qt Multimedia)" ON)
+option(OMACAM_BUILD_TESTS "Build the unit tests" ON)
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui)
+qt_standard_project_setup(REQUIRES 6.5)
+add_compile_definitions(QT_NO_KEYWORDS)
+
+# What needs no camera and no window: which node is which camera, the modes,
+# photo names and the frame-to-picture conversion.
+add_library(omacam_core STATIC
+    src/core/cameras.cpp src/core/cameras.h
+    src/core/photos.cpp src/core/photos.h
+)
+target_include_directories(omacam_core PUBLIC src)
+target_link_libraries(omacam_core PUBLIC Qt6::Core Qt6::Gui)
+
+if(OMACAM_BUILD_APP)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Multimedia DBus)
+    qt_add_executable(omacam
+        src/main.cpp
+        src/actions.cpp src/actions.h
+        src/controller.cpp src/controller.h
+        src/theme.cpp src/theme.h
+    )
+    qt_add_qml_module(omacam
+        URI Omacam
+        VERSION 1.0
+        # Not build/Omacam: on a case-insensitive disk that is the program.
+        OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/qml/Omacam
+        QML_FILES qml/Main.qml
+    )
+    target_compile_definitions(omacam PRIVATE OMACAM_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(omacam PRIVATE omacam_core Qt6::Gui Qt6::Quick Qt6::Multimedia Qt6::DBus)
+
+    install(TARGETS omacam RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES data/org.orchardlinux.camera.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES data/org.orchardlinux.camera.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+endif()
+
+if(OMACAM_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    foreach(name cameras photos convert)
+        qt_add_executable(tst_${name} tests/tst_${name}.cpp)
+        target_link_libraries(tst_${name} PRIVATE omacam_core Qt6::Test)
+        add_test(NAME ${name} COMMAND tst_${name})
+        set_tests_properties(${name} PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endforeach()
+endif()

@@ -1,0 +1,241 @@
+#include "cameras.h"
+
+#include <QDir>
+#include <QFile>
+#include <QRegularExpression>
+
+#include <algorithm>
+#include <cstdlib>
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
+#endif
+
+namespace omacam {
+
+QString shortLabel(const QString &card)
+{
+    static const QRegularExpression suffix(QStringLiteral("\\s+camera$"), QRegularExpression::CaseInsensitiveOption);
+    QString label = card;
+    label.remove(suffix);
+    label = label.trimmed();
+    if (!label.isEmpty())
+        return label;
+    return card.isEmpty() ? QStringLiteral("Camera") : card;
+}
+
+#ifdef __linux__
+namespace {
+int xioctl(int fd, unsigned long request, void *arg)
+{
+    int r;
+    do
+        r = ioctl(fd, request, arg);
+    while (r < 0 && errno == EINTR);
+    return r;
+}
+} // namespace
+#endif
+
+std::optional<NodeInfo> probeNode(const QString &path)
+{
+#ifdef __linux__
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return std::nullopt;
+    NodeInfo info;
+    v4l2_capability cap = {};
+    if (xioctl(fd, VIDIOC_QUERYCAP, &cap) == 0) {
+        const quint32 caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
+        info.memoryToMemory = caps & (V4L2_CAP_VIDEO_M2M | V4L2_CAP_VIDEO_M2M_MPLANE);
+    }
+    auto control = [fd](quint32 id) -> std::optional<int> {
+        v4l2_control c = {};
+        c.id = id;
+        if (xioctl(fd, VIDIOC_G_CTRL, &c) < 0)
+            return std::nullopt;
+        return c.value;
+    };
+    info.orientation = control(V4L2_CID_CAMERA_ORIENTATION);
+    info.sensorRotation = control(V4L2_CID_CAMERA_SENSOR_ROTATION);
+    ::close(fd);
+    return info;
+#else
+    Q_UNUSED(path);
+    return std::nullopt;
+#endif
+}
+
+QStringList cameraLabels(const QList<CameraInfo> &cameras)
+{
+    QStringList labels;
+    for (const CameraInfo &c : cameras)
+        labels.append(shortLabel(c.card));
+    QStringList out;
+    for (int i = 0; i < cameras.size(); ++i) {
+        const QString node = cameras[i].id.section(QLatin1Char('/'), -1);
+        out.append(labels.count(labels[i]) == 1 ? labels[i] : QStringLiteral("%1 (%2)").arg(labels[i], node));
+    }
+    return out;
+}
+
+int findCamera(const QList<CameraInfo> &cameras, const QString &wanted)
+{
+    const QStringList labels = cameraLabels(cameras);
+    for (int i = 0; i < cameras.size(); ++i) {
+        if (labels[i] == wanted || cameras[i].id == wanted)
+            return i;
+    }
+    // A name as people say it: "rear", "front", "telephoto".
+    for (int i = 0; i < cameras.size(); ++i) {
+        if (labels[i].compare(wanted, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+QStringList unopenableNodes()
+{
+    QStringList out;
+#ifdef __linux__
+    const QStringList nodes = QDir(QStringLiteral("/dev")).entryList({QStringLiteral("video*")}, QDir::System);
+    for (const QString &name : nodes) {
+        const QString path = QStringLiteral("/dev/") + name;
+        const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            ::close(fd);
+            continue;
+        }
+        out.append(QStringLiteral("%1: %2").arg(path, QString::fromLocal8Bit(strerror(errno))));
+    }
+#endif
+    return out;
+}
+
+namespace {
+int nodeNumber(const QString &id)
+{
+    static const QRegularExpression digits(QStringLiteral("(\\d+)$"));
+    const auto m = digits.match(id);
+    return m.hasMatch() ? m.captured(1).toInt() : 0;
+}
+} // namespace
+
+QList<CameraInfo> usableCameras(QList<CameraInfo> candidates,
+                                const std::function<std::optional<NodeInfo>(const QString &)> &probe)
+{
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const CameraInfo &a, const CameraInfo &b) { return nodeNumber(a.id) < nodeNumber(b.id); });
+    QList<CameraInfo> out;
+    for (CameraInfo camera : std::as_const(candidates)) {
+        if (!previewMode(camera.modes))
+            continue;
+        if (probe) {
+            if (const auto info = probe(camera.id)) {
+                if (info->memoryToMemory)
+                    continue;
+                camera.orientation = info->orientation;
+                camera.sensorRotation = info->sensorRotation;
+            }
+        }
+        out.append(camera);
+    }
+    return out;
+}
+
+Lenses pickLenses(const QList<CameraInfo> &cameras)
+{
+    Lenses lenses;
+    QList<int> backs;
+    for (int i = 0; i < cameras.size(); ++i) {
+        if (cameras[i].front()) {
+            if (lenses.front < 0)
+                lenses.front = i;
+        } else {
+            backs.append(i);
+        }
+    }
+    // The main back camera is the first that is not a telephoto.
+    for (int i : std::as_const(backs)) {
+        if (!cameras[i].telephoto()) {
+            lenses.back = i;
+            break;
+        }
+    }
+    if (lenses.back < 0 && !backs.isEmpty())
+        lenses.back = backs.first();
+    for (int i : std::as_const(backs)) {
+        if (i != lenses.back && cameras[i].telephoto()) {
+            lenses.tele = i;
+            break;
+        }
+    }
+    if (lenses.front < 0) {
+        for (int i : std::as_const(backs)) {
+            if (i != lenses.back && i != lenses.tele) {
+                lenses.front = i;
+                break;
+            }
+        }
+    }
+    return lenses;
+}
+
+namespace {
+bool supported(PixelFormat f)
+{
+    return f == PixelFormat::NV12 || f == PixelFormat::YUYV;
+}
+qint64 area(QSize s)
+{
+    return qint64(s.width()) * s.height();
+}
+} // namespace
+
+std::optional<Mode> previewMode(const QList<Mode> &modes, QSize target)
+{
+    for (PixelFormat format : {PixelFormat::NV12, PixelFormat::YUYV}) {
+        std::optional<Mode> best;
+        for (const Mode &m : modes) {
+            if (m.format != format || m.size.isEmpty())
+                continue;
+            if (!best) {
+                best = m;
+                continue;
+            }
+            const qint64 d = std::llabs(area(m.size) - area(target)), bd = std::llabs(area(best->size) - area(target));
+            if (d < bd || (d == bd && area(m.size) > area(best->size)))
+                best = m;
+        }
+        if (best)
+            return best;
+    }
+    return std::nullopt;
+}
+
+std::optional<Mode> stillMode(const QList<Mode> &modes, PixelFormat prefer)
+{
+    std::optional<Mode> best;
+    auto better = [&](const Mode &m) {
+        if (!best)
+            return true;
+        const bool mine = m.format == prefer, theirs = best->format == prefer;
+        if (mine != theirs)
+            return mine;
+        if (area(m.size) != area(best->size))
+            return area(m.size) > area(best->size);
+        return m.size.width() > best->size.width();
+    };
+    for (const Mode &m : modes) {
+        if (supported(m.format) && !m.size.isEmpty() && better(m))
+            best = m;
+    }
+    return best;
+}
+
+} // namespace omacam
