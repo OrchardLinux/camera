@@ -135,6 +135,22 @@ private Q_SLOTS:
         QCOMPARE(l.tele, -1);
     }
 
+    void scriptNames()
+    {
+        const QList<CameraInfo> cams{camera("/dev/video0", "Rear camera"), camera("/dev/video1", "Telephoto camera"),
+                                     camera("/dev/video2", "Front camera")};
+        QCOMPARE(cameraLabels(cams), QStringList({"Rear", "Telephoto", "Front"}));
+        QCOMPARE(findCamera(cams, "Front"), 2);
+        QCOMPARE(findCamera(cams, "telephoto"), 1);
+        QCOMPARE(findCamera(cams, "/dev/video0"), 0);
+        QCOMPARE(findCamera(cams, "Wide"), -1);
+        // Two of a name: the node tells them apart, as in John Beatty's app.
+        const QList<CameraInfo> webcams{camera("/dev/video0", "USB Camera"), camera("/dev/video4", "USB Camera")};
+        QCOMPARE(cameraLabels(webcams), QStringList({"USB (video0)", "USB (video4)"}));
+        QCOMPARE(findCamera(webcams, "USB (video4)"), 1);
+        QCOMPARE(findCamera(webcams, "USB"), -1);
+    }
+
     void noCameras()
     {
         const Lenses l = pickLenses({});

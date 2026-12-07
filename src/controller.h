@@ -60,6 +60,10 @@ public:
     Q_INVOKABLE void toggleLens();
     Q_INVOKABLE void takePhoto();
     Q_INVOKABLE void openLastPhoto();
+    // For scripts (the D-Bus "camera" action): show the camera NAME names
+    // (its label, "Rear", or its node); false when there is none.
+    bool chooseCamera(const QString &name);
+    QStringList cameraNames() const { return cameraLabels(m_cameras); }
     void setLastPhoto(const QString &path);
 
 Q_SIGNALS:
@@ -92,6 +96,10 @@ private:
     QPointer<QObject> m_output;
     QPointer<QVideoSink> m_sink;
     bool m_seenFrame = false;
+    // OMACAM_FPS=1: the frames shown each second, on stderr.
+    bool m_logFps = false;
+    int m_frames = 0;
+    QElapsedTimer m_fpsSince;
 
     Mode m_preview;
     bool m_busy = false;

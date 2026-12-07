@@ -1,5 +1,6 @@
 // Camera for Omarchy A: the live picture of this device's cameras, and
 // photos. Adapted from John Beatty's (johnbeatty) camera app.
+#include "actions.h"
 #include "controller.h"
 
 #include <QDir>
@@ -12,7 +13,11 @@
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QSocketNotifier>
 #include <QWindow>
+
+#include <csignal>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstring>
@@ -37,6 +42,15 @@ bool forwardToRunning()
     socket.write("show\n");
     socket.waitForBytesWritten(500);
     return true;
+}
+
+// SIGINT and SIGTERM quit through the event loop, so the camera stops and
+// closes as on a normal quit.
+int signalPipe[2] = {-1, -1};
+void onSignal(int)
+{
+    const char c = 1;
+    [[maybe_unused]] const auto n = ::write(signalPipe[1], &c, 1);
 }
 
 void test(const char *format, const QString &value = {})
@@ -81,6 +95,18 @@ int main(int argc, char **argv)
 
     const bool demo = qEnvironmentVariableIntValue("OMACAM_DEMO") == 1;
     omacam::Controller controller(demo);
+    omacam::Actions actions(&controller);
+    actions.publish();
+    if (::pipe(signalPipe) == 0) {
+        auto *notifier = new QSocketNotifier(signalPipe[0], QSocketNotifier::Read, &app);
+        QObject::connect(notifier, &QSocketNotifier::activated, &app, [] {
+            char c;
+            [[maybe_unused]] const auto n = ::read(signalPipe[0], &c, 1);
+            QCoreApplication::quit();
+        });
+        std::signal(SIGINT, onSignal);
+        std::signal(SIGTERM, onSignal);
+    }
     if (const QString photo = qEnvironmentVariable("OMACAM_TEST_PHOTO"); !photo.isEmpty())
         controller.setLastPhoto(photo);
 
@@ -130,12 +156,15 @@ int main(int argc, char **argv)
             QCoreApplication::exit(status);
         });
     }
-    // OMACAM_TEST_SHOOT=1: a photo two seconds after the first frame; says
-    // where it went and how big it is, then quits.
-    if (qEnvironmentVariableIntValue("OMACAM_TEST_SHOOT") == 1) {
-        QObject::connect(&controller, &omacam::Controller::firstFrame, &controller, [&controller] {
-            QTimer::singleShot(2000, &controller, &omacam::Controller::takePhoto);
-        });
+    // OMACAM_TEST_SHOOT=1: a photo two seconds after the first frame; =dbus:
+    // the photo a script asks for. Says where it went and how big it is,
+    // then quits.
+    const QString shoot = qEnvironmentVariable("OMACAM_TEST_SHOOT");
+    if (shoot == QLatin1String("1") || shoot == QLatin1String("dbus")) {
+        if (shoot == QLatin1String("1"))
+            QObject::connect(&controller, &omacam::Controller::firstFrame, &controller, [&controller] {
+                QTimer::singleShot(2000, &controller, &omacam::Controller::takePhoto);
+            });
         QObject::connect(&controller, &omacam::Controller::photoSaved, &app, [](const QString &path, QSize size) {
             fprintf(stderr, "omacam test: saved %s %dx%d\n", qPrintable(path), size.width(), size.height());
             QTimer::singleShot(1500, qApp, [] { QCoreApplication::exit(0); });

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QList>
+#include <QStringList>
 #include <QSize>
 #include <QString>
 
@@ -54,6 +55,18 @@ struct CameraInfo
 
 // "Rear camera" -> "Rear"; a product's own name ("USB Camera") stays.
 QString shortLabel(const QString &card);
+
+// Each camera's name for scripts (the D-Bus "camera" action), in the list's
+// order: its short label ("Rear", "Telephoto", "Front"), with the node added
+// where two share one ("USB (video2)"), as John Beatty's app named them.
+QStringList cameraLabels(const QList<CameraInfo> &cameras);
+// The camera WANTED names, by its label or its node (/dev/videoN), or -1.
+int findCamera(const QList<CameraInfo> &cameras, const QString &wanted);
+
+// The /dev/video* nodes Qt could not list because they cannot be opened,
+// with the reason ("/dev/video0: Permission denied"), so a missing camera
+// says why in the log. Linux only.
+QStringList unopenableNodes();
 
 // Reads a node's V4L2 controls and capabilities (Linux), nothing elsewhere.
 std::optional<NodeInfo> probeNode(const QString &path);

@@ -107,6 +107,7 @@ Controller::Controller(bool demo, QObject *parent)
         if (m_stillPending)
             finishStill({}, {}, QStringLiteral("no frame from the camera"));
     });
+    m_logFps = qEnvironmentVariableIntValue("OMACAM_FPS") == 1;
     connect(&m_devices, &QMediaDevices::videoInputsChanged, this, &Controller::refresh);
     const QString latest = latestPhoto(picturesDirectory());
     if (!latest.isEmpty())
@@ -177,6 +178,10 @@ void Controller::refresh()
         names.append(QStringLiteral("%1=%2 (turn %3, %4)").arg(shortLabel(c.card), c.id).arg(c.rotation())
                          .arg(c.front() ? QStringLiteral("front") : QStringLiteral("back")));
     log(QStringLiteral("cameras: %1").arg(names.isEmpty() ? QStringLiteral("none") : names.join(QLatin1String(", "))));
+    // A node that could not be opened (no permission, busy) is no camera to
+    // Qt: say why, as John Beatty's app did.
+    for (const QString &problem : unopenableNodes())
+        log(problem);
 
     int next = -1;
     for (int i = 0; i < m_cameras.size(); ++i) {
@@ -263,6 +268,16 @@ void Controller::switchCamera()
     select(front() ? m_lenses.back : m_lenses.front);
 }
 
+bool Controller::chooseCamera(const QString &name)
+{
+    const int index = findCamera(m_cameras, name);
+    if (index < 0)
+        return false;
+    if (!m_busy)
+        select(index);
+    return true;
+}
+
 void Controller::toggleLens()
 {
     if (m_demo) {
@@ -308,6 +323,17 @@ void Controller::onFrame(const QVideoFrame &frame)
         m_seenFrame = true;
         log(QStringLiteral("first frame: %1x%2").arg(frame.width()).arg(frame.height()));
         Q_EMIT firstFrame();
+    }
+    if (m_logFps) {
+        if (!m_fpsSince.isValid())
+            m_fpsSince.start();
+        ++m_frames;
+        if (m_fpsSince.elapsed() >= 1000) {
+            log(QStringLiteral("%1: %2 fps").arg(m_current >= 0 ? cameraNames().value(m_current) : QString())
+                    .arg(m_frames * 1000.0 / m_fpsSince.elapsed(), 0, 'f', 1));
+            m_frames = 0;
+            m_fpsSince.restart();
+        }
     }
     if (!m_stillPending || frame.size() != m_still.size)
         return;

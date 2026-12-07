@@ -22,9 +22,10 @@ target_include_directories(omacam_core PUBLIC src)
 target_link_libraries(omacam_core PUBLIC Qt6::Core Qt6::Gui)
 
 if(OMACAM_BUILD_APP)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Multimedia)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Multimedia DBus)
     qt_add_executable(omacam
         src/main.cpp
+        src/actions.cpp src/actions.h
         src/controller.cpp src/controller.h
         src/theme.cpp src/theme.h
     )
@@ -36,7 +37,7 @@ if(OMACAM_BUILD_APP)
         QML_FILES qml/Main.qml
     )
     target_compile_definitions(omacam PRIVATE OMACAM_VERSION="${PROJECT_VERSION}")
-    target_link_libraries(omacam PRIVATE omacam_core Qt6::Gui Qt6::Quick Qt6::Multimedia)
+    target_link_libraries(omacam PRIVATE omacam_core Qt6::Gui Qt6::Quick Qt6::Multimedia Qt6::DBus)
 
     install(TARGETS omacam RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/org.orchardlinux.camera.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

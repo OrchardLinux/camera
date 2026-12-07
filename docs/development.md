@@ -26,6 +26,15 @@ rotation and mirrors a front camera's.
   front camera, a second camera (a second webcam) takes the switch button.
 - A second start shows the running window instead (a local socket in
   `$XDG_RUNTIME_DIR`).
+- Scripts reach it on the session bus (`src/actions.cpp`): the GLib actions
+  interface `org.gtk.Actions` (List, Describe, DescribeAll, Activate) with the
+  actions `camera` (s) and `photo`, at John Beatty's app's name and path
+  (`org.omarchy.camera`, `/org/omarchy/camera`) and at Camera's own
+  (`org.orchardlinux.camera`, `/org/orchardlinux/camera`). Without a session
+  bus it runs all the same.
+- SIGINT and SIGTERM quit through the event loop, so the camera is stopped
+  and closed as on a normal quit. Nodes Qt could not list because they can't
+  be opened (permissions) are logged with the reason.
 - Colours come from the Omarchy theme's `colors.toml`, read as Omaweb and
   Omactivity read it (`src/theme.cpp`).
 
@@ -40,14 +49,15 @@ Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`, `qt6-multimedia` with
 
 The unit tests need no camera and no display: camera discovery from fake V4L2
 answers (the iPhone 7 Plus's three cameras and a codec node, webcams), the
-turn and mirror, the live and photo modes, photo names, finding the last
+turn and mirror, the cameras' names for scripts, the live and photo modes, photo names, finding the last
 photo, and the conversion of padded NV12 and YUYV frames for every turn.
 
 `OMACAM_DEMO=1 omacam` shows the controls over a stand-in picture, without a
 camera. For CI: `OMACAM_SCREENSHOT=FILE` (with `OMACAM_SCREENSHOT_DELAY`
 seconds) saves the window and quits; `OMACAM_TEST_PHOTO=FILE` puts a photo in
 the thumbnail; `OMACAM_TEST_SHOOT=1` takes a photo two seconds after the first
-frame and says where it went.
+frame and says where it went (`=dbus`: the photo a script asks for over
+D-Bus, then quits). `OMACAM_FPS=1` logs the frame rate once a second.
 
 ## CI and the package
 
@@ -58,7 +68,9 @@ unit tests, then installs the aarch64 package in a fresh container and
 starts it (`ci/smoke-test`): any QML error fails; pictures of the no-camera
 screen and of the controls on a phone and an iPad are kept as the run's
 artifact. Where the runner's kernel has `vivid`, the container also gets that
-virtual camera: Camera must stream it and save a photo at its largest mode.
+virtual camera: Camera must stream it and save a photo at its largest mode,
+then, in a private session bus, take the camera and the photo a script asks
+for with `gdbus` (and refuse an unknown camera).
 
 ## Not yet tested
 

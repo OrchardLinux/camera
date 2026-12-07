@@ -17,6 +17,24 @@ Qt 6 (Qt Quick, Qt Multimedia with its FFmpeg backend), no GTK and no
 desktop-environment libraries. The command is `omacam`; the launcher entry
 is Camera (`org.orchardlinux.camera`).
 
+## Scripts
+
+Scripts can pick a camera and take a photo over the session bus, exactly as
+with John Beatty's app: the same bus name, object path and GLib actions
+interface (`org.gtk.Actions`), with the actions `camera` (a camera's name:
+`Rear`, `Front`, `Telephoto`, or its node, `/dev/video0`) and `photo`.
+
+    gdbus call --session --dest org.omarchy.camera --object-path /org/omarchy/camera \
+      --method org.gtk.Actions.Activate camera "[<'Front'>]" {}
+    gdbus call --session --dest org.omarchy.camera --object-path /org/omarchy/camera \
+      --method org.gtk.Actions.Activate photo [] {}
+
+Camera's own name works too: `--dest org.orchardlinux.camera --object-path
+/org/orchardlinux/camera`. Two cameras with the same name are told apart by
+their node (`USB (video2)`); an unknown name answers with an error that lists
+the cameras. `OMACAM_FPS=1 omacam` prints the frame rate shown, once a
+second, on stderr.
+
 Adapted from John Beatty's ([johnbeatty](https://github.com/johnbeatty)) camera app
 ([johnbeatty/camera](https://github.com/johnbeatty/camera), MIT): its
 behaviour and its camera discovery.

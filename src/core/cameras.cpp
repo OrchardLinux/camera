@@ -1,5 +1,6 @@
 #include "cameras.h"
 
+#include <QDir>
 #include <QFile>
 #include <QRegularExpression>
 
@@ -12,6 +13,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <cerrno>
+#include <cstring>
 #endif
 
 namespace omacam {
@@ -67,6 +69,52 @@ std::optional<NodeInfo> probeNode(const QString &path)
     Q_UNUSED(path);
     return std::nullopt;
 #endif
+}
+
+QStringList cameraLabels(const QList<CameraInfo> &cameras)
+{
+    QStringList labels;
+    for (const CameraInfo &c : cameras)
+        labels.append(shortLabel(c.card));
+    QStringList out;
+    for (int i = 0; i < cameras.size(); ++i) {
+        const QString node = cameras[i].id.section(QLatin1Char('/'), -1);
+        out.append(labels.count(labels[i]) == 1 ? labels[i] : QStringLiteral("%1 (%2)").arg(labels[i], node));
+    }
+    return out;
+}
+
+int findCamera(const QList<CameraInfo> &cameras, const QString &wanted)
+{
+    const QStringList labels = cameraLabels(cameras);
+    for (int i = 0; i < cameras.size(); ++i) {
+        if (labels[i] == wanted || cameras[i].id == wanted)
+            return i;
+    }
+    // A name as people say it: "rear", "front", "telephoto".
+    for (int i = 0; i < cameras.size(); ++i) {
+        if (labels[i].compare(wanted, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+QStringList unopenableNodes()
+{
+    QStringList out;
+#ifdef __linux__
+    const QStringList nodes = QDir(QStringLiteral("/dev")).entryList({QStringLiteral("video*")}, QDir::System);
+    for (const QString &name : nodes) {
+        const QString path = QStringLiteral("/dev/") + name;
+        const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            ::close(fd);
+            continue;
+        }
+        out.append(QStringLiteral("%1: %2").arg(path, QString::fromLocal8Bit(strerror(errno))));
+    }
+#endif
+    return out;
 }
 
 namespace {
