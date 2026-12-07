@@ -5,7 +5,6 @@
 // brief toast when something fails, and "No camera found" without one.
 import QtQuick
 import QtQuick.Shapes
-import QtMultimedia
 import Omacam
 
 Window {
@@ -23,28 +22,17 @@ Window {
     readonly property int homeInset: height / Math.max(1, width) > 2 ? 20 : 0
     readonly property color scrim: "#8c000000"
 
-    VideoOutput {
-        id: picture
-        anchors.fill: parent
-        visible: controller.available && !controller.demo && !controller.software
-        fillMode: VideoOutput.PreserveAspectCrop
-        orientation: controller.rotation
-        mirrored: controller.mirrored
-    }
-
-    // Where Qt Quick draws on the CPU, a VideoOutput draws nothing: the
-    // worker's pictures, turned already, mirrored here.
     FrameItem {
         id: frame
         anchors.fill: parent
-        visible: controller.available && !controller.demo && controller.software
+        visible: controller.available && !controller.demo
         transform: Scale {
             origin.x: frame.width / 2
             xScale: controller.mirrored ? -1 : 1
         }
     }
 
-    Component.onCompleted: controller.attach(picture, frame)
+    Component.onCompleted: controller.attach(frame)
 
     // OMACAM_DEMO: a stand-in picture for screenshots without a camera.
     Rectangle {

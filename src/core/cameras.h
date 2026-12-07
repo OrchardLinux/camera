@@ -71,6 +71,10 @@ QStringList unopenableNodes();
 // Reads a node's V4L2 controls and capabilities (Linux), nothing elsewhere.
 std::optional<NodeInfo> probeNode(const QString &path);
 
+// Discovers all usable V4L2 capture nodes under /dev/video* (Linux),
+// enumerating NV12 and YUYV modes directly without Qt Multimedia/FFmpeg.
+QList<CameraInfo> discoverCameras();
+
 // The cameras among CANDIDATES (Qt's list), in node order: codecs and nodes
 // without a mode this app can show are left out, and PROBE fills in what
 // V4L2 says beyond Qt's list.

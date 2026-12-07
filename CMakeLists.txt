@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(GNUInstallDirs)
 
-option(OMACAM_BUILD_APP "Build the app (needs Qt Quick and Qt Multimedia)" ON)
+option(OMACAM_BUILD_APP "Build the app (needs Qt Quick and Linux V4L2)" ON)
 option(OMACAM_BUILD_TESTS "Build the unit tests" ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui)
@@ -23,7 +23,7 @@ target_include_directories(omacam_core PUBLIC src)
 target_link_libraries(omacam_core PUBLIC Qt6::Core Qt6::Gui)
 
 if(OMACAM_BUILD_APP)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Quick Multimedia DBus)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Quick DBus)
     qt_add_executable(omacam
         src/main.cpp
         src/actions.cpp src/actions.h
@@ -40,7 +40,7 @@ if(OMACAM_BUILD_APP)
         QML_FILES qml/Main.qml
     )
     target_compile_definitions(omacam PRIVATE OMACAM_VERSION="${PROJECT_VERSION}")
-    target_link_libraries(omacam PRIVATE omacam_core Qt6::Gui Qt6::Quick Qt6::Multimedia Qt6::DBus)
+    target_link_libraries(omacam PRIVATE omacam_core Qt6::Gui Qt6::Quick Qt6::DBus)
 
     install(TARGETS omacam RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/org.orchardlinux.camera.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
