@@ -19,7 +19,7 @@ is Camera (`org.orchardlinux.camera`).
 
 Adapted from John Beatty's ([johnbeatty](https://github.com/johnbeatty)) camera app
 ([johnbeatty/camera](https://github.com/johnbeatty/camera), MIT): its
-behaviour, its camera discovery and its icon.
+behaviour and its camera discovery.
 
 **State:** the designed interface is in; CI builds the package for aarch64
 and armv7h, runs the unit tests, starts it headless and, where the runner

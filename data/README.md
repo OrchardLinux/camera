@@ -1,6 +1,10 @@
 # Icon
 
-`org.orchardlinux.camera.svg` is John Beatty's camera icon from his camera
-app ([johnbeatty/camera](https://github.com/johnbeatty/camera),
-`data/org.omarchy.camera.svg`), MIT, copyright John Beatty (see LICENSE).
-Upstream Omarchy's icon sets have no camera icon yet.
+The desktop entry names `org.orchardlinux.camera`. Omarchy A's icon sets
+draw it in each theme's colours: its Papercraft and Arcade templates are in
+OrchardLinux/omarchy-a (`desktop/icons/*/org.orchardlinux.camera.svg.tpl`).
+`org.orchardlinux.camera.svg`, installed in hicolor, is shown where no set
+draws one: the Papercraft template rendered once in the default theme's
+(Jade Horse's) colours with Omarchy A's palette roles
+(`omarchy-theme-set-templates --icons`, `omarchy-theme-icon-palette`), as
+Omaweb's fallback icon is.
