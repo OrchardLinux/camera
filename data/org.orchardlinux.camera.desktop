@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Comment=Take photos with this device's cameras
+Exec=omacam
+Icon=org.orchardlinux.camera
+Categories=AudioVideo;Video;Photography;
+Keywords=camera;photo;picture;selfie;webcam;
+Terminal=false
+StartupNotify=true

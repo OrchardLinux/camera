@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Camera</title>
+  <desc>A camera in Omarchy's blue: a body with a raised top for the viewfinder, a pale lens ring with a dark glass in it, and a hard shadow, as Settings' gear.</desc>
+  <defs>
+    <linearGradient id="main" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7aa2f7"/>
+      <stop offset="1" stop-color="#5a7fd0"/>
+    </linearGradient>
+  </defs>
+  <!-- Its silhouette, as one hard shadow. -->
+  <path d="M96 160 H186 L210 116 H302 L326 160 H416 A24 24 0 0 1 440 184 V376 A24 24 0 0 1 416 400 H96 A24 24 0 0 1 72 376 V184 A24 24 0 0 1 96 160Z" fill="#1a1b26" transform="translate(0 10)"/>
+  <!-- The body. -->
+  <path d="M96 160 H186 L210 116 H302 L326 160 H416 A24 24 0 0 1 440 184 V376 A24 24 0 0 1 416 400 H96 A24 24 0 0 1 72 376 V184 A24 24 0 0 1 96 160Z" fill="url(#main)" stroke="#24283b" stroke-width="3"/>
+  <!-- The lens: a pale ring around dark glass with a highlight. -->
+  <circle cx="256" cy="276" r="92" fill="#e6e9f5"/>
+  <circle cx="256" cy="276" r="64" fill="#1a1b26"/>
+  <circle cx="232" cy="252" r="16" fill="#7aa2f7" opacity="0.8"/>
+  <!-- The flash. -->
+  <rect x="368" y="188" width="40" height="22" rx="6" fill="#e6e9f5"/>
+</svg>

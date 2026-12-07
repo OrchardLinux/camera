@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Inside an Arch Linux ARM container (CI, after the package is built): install
+# the package, start Camera headless (Qt's offscreen platform, the software
+# renderer) and save what it shows:
+#   none.png        no camera: black, "No camera found"
+#   demo-xr.png     the controls over a stand-in picture (OMACAM_DEMO) on an
+#                   iPhone XR-sized window: thumbnail, shutter, switch, 1x
+#   demo-photo.png  the same with a last photo in the thumbnail
+#   demo-ipad.png   the same on an iPad-sized window
+# Where the runner gave the container a V4L2 camera (the kernel's vivid), it
+# also streams it through Qt Multimedia and takes a photo (photo.jpg), which
+# must be saved in Pictures at the camera's largest size. Fails when Camera
+# does not start, a QML file reports an error, or a picture is missing.
+#
+#   /src   this repository        /out   the built package, receives the pictures
+set -euo pipefail
+: "${ORCHARD_ARCH:?}"
+bash /packages/ci/prepare-pacman
+pacman -U --noconfirm /out/omacam-*.pkg.tar.zst
+# The shell's font, and Qt's SVG support, which Omarchy A's desktop has.
+pacman -S --noconfirm --needed ttf-jetbrains-mono-nerd qt6-svg >/dev/null
+icon=$(sed -n 's/^Icon=//p' /usr/share/applications/org.orchardlinux.camera.desktop)
+test -n "$icon" && test -s "/usr/share/icons/hicolor/scalable/apps/$icon.svg" \
+  || { echo "the desktop entry's icon ($icon) is not in hicolor" >&2; exit 1; }
+omacam --version
+
+useradd -m tablet 2>/dev/null || true
+install -d -o tablet -m 700 /run/user/1000-tablet
+for screen in "xr 414 872" "ipad 768 1000"; do
+  read -r name w h <<<"$screen"
+  printf '{ "screens": [ { "name": "%s", "x": 0, "y": 0, "width": %s, "height": %s, "logicalDpi": 96, "dpr": 2 } ] }\n' \
+    "$name" "$w" "$h" > "/tmp/$name.json"
+done
+install -m 644 /src/tests/smoke/photo.jpg /tmp/photo.jpg
+chmod 644 /tmp/*.json
+
+check_log() {
+  if grep -E 'qrc:.*(Error|error|TypeError|ReferenceError|is not a type|Cannot assign|Unable to)|module ".*" is not installed' "$1"; then
+    echo "QML errors in $1" >&2
+    return 1
+  fi
+}
+run() {
+  local shot=$1 screen=$2
+  runuser -u tablet -- env ${EXTRA_ENV:-} HOME=/home/tablet XDG_RUNTIME_DIR=/run/user/1000-tablet \
+    QT_QPA_PLATFORM=offscreen:configfile=/tmp/$screen.json OMACAM_RENDERER=software \
+    QT_FORCE_STDERR_LOGGING=1 OMACAM_SCREENSHOT="/tmp/$shot" OMACAM_SCREENSHOT_DELAY=${DELAY:-4} \
+    timeout -k 5 60 omacam 2>&1 | tee "/tmp/$shot.log"
+  cp "/tmp/$shot" /out/
+  check_log "/tmp/$shot.log"
+}
+
+# Without a camera: hide the virtual one, if there is one.
+shopt -s nullglob
+nodes=(/dev/video*)
+shopt -u nullglob
+for n in "${nodes[@]}"; do mv "$n" "/dev/hidden-${n#/dev/}"; done
+run none.png xr
+grep -q 'omacam: cameras: none' /tmp/none.png.log || { echo "a camera was found where there is none" >&2; exit 1; }
+grep -q 'omacam test: icon found' /tmp/none.png.log || { echo "Qt does not find the icon" >&2; exit 1; }
+EXTRA_ENV="OMACAM_DEMO=1" run demo-xr.png xr
+EXTRA_ENV="OMACAM_DEMO=1 OMACAM_TEST_PHOTO=/tmp/photo.jpg" run demo-photo.png xr
+EXTRA_ENV="OMACAM_DEMO=1" run demo-ipad.png ipad
+for n in "${nodes[@]}"; do mv "/dev/hidden-${n#/dev/}" "$n"; done
+
+if (( ${#nodes[@]} )); then
+  # The virtual camera, as root (its node is the host's, in the host's video
+  # group): stream it, take a photo, check the photo.
+  pacman -S --noconfirm --needed v4l-utils >/dev/null
+  v4l2-ctl -d "${nodes[0]}" --list-formats-ext | head -40 || true
+  install -d -m 700 /run/user/0
+  env HOME=/root XDG_RUNTIME_DIR=/run/user/0 QT_QPA_PLATFORM=offscreen:configfile=/tmp/xr.json \
+    OMACAM_RENDERER=software QT_FORCE_STDERR_LOGGING=1 OMACAM_TEST_SHOOT=1 \
+    timeout -k 5 90 omacam 2>&1 | tee /tmp/shoot.log
+  check_log /tmp/shoot.log
+  grep -q 'omacam: cameras: .*=/dev/video' /tmp/shoot.log || { echo "the camera was not found" >&2; exit 1; }
+  grep -q 'omacam: first frame' /tmp/shoot.log || { echo "no frame from the camera" >&2; exit 1; }
+  saved=$(sed -n 's/^omacam test: saved \(.*\) [0-9]*x[0-9]*$/\1/p' /tmp/shoot.log | tail -1)
+  size=$(sed -n 's/^omacam test: saved .* \([0-9]*x[0-9]*\)$/\1/p' /tmp/shoot.log | tail -1)
+  [[ -n $saved && -s $saved ]] || { echo "no photo saved" >&2; exit 1; }
+  case $saved in /root/Pictures/Photo\ ????-??-??\ ??.??.??.jpg) ;; *) echo "photo saved as $saved" >&2; exit 1 ;; esac
+  # The largest mode vivid lists for the format it streams (no sensor
+  # rotation: not turned).
+  largest=$(v4l2-ctl -d "${nodes[0]}" --list-formats-ext | sed -n 's/.*Size: Discrete \([0-9]*x[0-9]*\).*/\1/p' |
+    awk -Fx '{ print $1 * $2, $0 }' | sort -n | tail -1 | cut -d' ' -f2)
+  echo "photo $size, largest mode $largest"
+  [[ $size == "$largest" ]] || { echo "the photo is $size, not the largest mode $largest" >&2; exit 1; }
+  cp "$saved" /out/photo.jpg
+fi
+ls -l /out/*.png

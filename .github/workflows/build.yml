@@ -1,0 +1,106 @@
+name: build
+
+# Every push to main and every pull request builds the package for both
+# architectures Omarchy A runs on, with OrchardLinux/packages' own builder
+# (ci/build-package: an Arch Linux ARM container, fully updated, as a tablet
+# is) and this repository's recipe (pkgbuild/packages-recipe), from this
+# commit. The recipe's check() runs the unit tests. The aarch64 package is
+# then started headless (ci/smoke-test).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armv7h]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: camera
+
+      - uses: actions/checkout@v4
+        with:
+          repository: OrchardLinux/packages
+          persist-credentials: false
+          path: packages
+
+      - name: Put this commit's recipe into the builder
+        working-directory: camera
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^project(omacam VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          recipe=$(sed -n 's/^pkgver=//p' pkgbuild/packages-recipe/arch/PKGBUILD)
+          [ -n "$version" ] && [ "$version" = "$recipe" ] || { echo "::error::CMakeLists.txt ($version) and the recipe ($recipe) disagree on the version"; exit 1; }
+          commit=$(git rev-parse HEAD)
+          dest=../packages/packages/omacam
+          rm -rf "$dest"
+          mkdir -p "$dest/arch"
+          cp pkgbuild/packages-recipe/source.json "$dest/"
+          sed -e "s/^_commit=.*/_commit=$commit/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" \
+            pkgbuild/packages-recipe/arch/PKGBUILD > "$dest/arch/PKGBUILD"
+          # The archive GitHub would serve for this commit, made here: makepkg
+          # takes a source that is already there instead of downloading it.
+          git archive --prefix="camera-$commit/" -o "$dest/camera-$commit.tar.gz" HEAD
+          echo "VERSION=$version-1" >> "$GITHUB_ENV"
+
+      - name: Build the package and run the tests
+        working-directory: packages
+        run: GITHUB_REPOSITORY=OrchardLinux/packages ci/build-package arch omacam "${{ matrix.arch }}" "$VERSION"
+
+      # A real V4L2 camera for the start check: the kernel's virtual one
+      # (vivid), where the runner's kernel has it.
+      - name: A virtual camera
+        if: matrix.arch == 'aarch64'
+        run: |
+          if ! sudo modprobe vivid n_devs=1 node_types=0x1 2>/dev/null; then
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || true
+            sudo modprobe vivid n_devs=1 node_types=0x1 2>/dev/null || true
+          fi
+          if ls /dev/video* >/dev/null 2>&1; then
+            ls -l /dev/video*
+            echo "CAMERA_DEVICES=$(for d in /dev/video*; do printf -- '--device %s ' "$d"; done)" >> "$GITHUB_ENV"
+          else
+            echo "::notice::this runner's kernel has no vivid: the start check runs without a camera only"
+          fi
+
+      # The installed package, started headless: it must come up without a
+      # QML error, show "No camera found" without a camera, and with the
+      # virtual camera save an upright photo of the size it asked for.
+      - name: Start it and take pictures
+        if: matrix.arch == 'aarch64'
+        working-directory: packages
+        run: ci/container aarch64 ${CAMERA_DEVICES:-} -v "$PWD:/packages:ro" -v "$PWD/../camera:/src:ro" -v "$PWD/out:/out" -- bash /src/ci/smoke-test
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'aarch64'
+        with:
+          name: omacam-pictures
+          path: |
+            packages/out/*.png
+            packages/out/*.jpg
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omacam-${{ matrix.arch }}
+          path: packages/out/*.pkg.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

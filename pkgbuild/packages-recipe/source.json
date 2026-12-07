@@ -1,0 +1,9 @@
+{
+  "repository": "OrchardLinux/camera",
+  "version_file": "CMakeLists.txt",
+  "version_pattern": "^project\\(omacam VERSION ([0-9.]+)",
+  "commit": "COMMIT",
+  "url": "https://github.com/OrchardLinux/camera/archive/COMMIT.tar.gz",
+  "sha256": "SHA256",
+  "track": "releases"
+}
