@@ -363,12 +363,21 @@ void Controller::onFrame(const QVideoFrame &frame)
 
 void Controller::restorePreview()
 {
-    if (m_stillSwitched && m_camera) {
-        const QCameraFormat format = qtFormat(m_preview);
-        if (!format.isNull())
-            m_camera->setCameraFormat(format);
-    }
+    if (!m_stillSwitched)
+        return;
     m_stillSwitched = false;
+    // Never from inside Qt's frame delivery: changing the format there stops
+    // the stream and frees the buffers Qt's V4L2 camera is about to queue
+    // again once the frame has been handed out (a use after free). From the
+    // event loop instead, after that delivery has returned.
+    QPointer<QCamera> camera(m_camera.get());
+    const QCameraFormat format = qtFormat(m_preview);
+    QMetaObject::invokeMethod(
+        this, [camera, format] {
+            if (camera && !format.isNull())
+                camera->setCameraFormat(format);
+        },
+        Qt::QueuedConnection);
 }
 
 void Controller::finishStill(const QString &path, QSize size, const QString &error)
