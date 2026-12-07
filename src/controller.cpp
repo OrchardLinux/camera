@@ -1,17 +1,21 @@
 #include "controller.h"
 
+#include "core/orientation.h"
 #include "core/photos.h"
+#include "frameitem.h"
+#include "worker.h"
 
 #include <QCameraFormat>
-#include <QCoreApplication>
-#include <QDir>
 #include <QFileInfo>
-#include <QImageWriter>
+#include <QGuiApplication>
 #include <QProcess>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QThreadPool>
-#include <QTransform>
 #include <QVideoFrameFormat>
+#include <QVideoSink>
 
 #include <cstdio>
 
@@ -19,9 +23,11 @@ namespace omacam {
 
 namespace {
 
-// The first frames are dark while the firmware's auto exposure settles.
-constexpr int StillSettleMs = 800;
-constexpr int StillTimeoutMs = 8000;
+// A camera that has sent no frame by then has not started.
+constexpr int StartTimeoutMs = 6000;
+// The worker gives up on a photo after 8 s without its frame; this is the
+// window's own limit, should the worker not answer at all.
+constexpr int PhotoTimeoutMs = 15000;
 
 void log(const QString &text)
 {
@@ -56,43 +62,13 @@ CameraInfo infoFor(const QCameraDevice &device)
     return info;
 }
 
-// Saves the frame as an upright JPEG (in a pool thread). Returns the error.
-QString saveStill(QVideoFrame frame, int rotation, const QString &path, QSize *size)
+std::optional<QSize> sizeFromEnv(const char *name)
 {
-    QImage image;
-    if (!frame.map(QVideoFrame::ReadOnly))
-        return QStringLiteral("cannot read the frame");
-    const auto format = frame.surfaceFormat().pixelFormat();
-    if (format == QVideoFrameFormat::Format_NV12 || format == QVideoFrameFormat::Format_YUYV) {
-        YuvFrame yuv;
-        yuv.format = format == QVideoFrameFormat::Format_NV12 ? YuvFrame::NV12 : YuvFrame::YUYV;
-        yuv.width = frame.width();
-        yuv.height = frame.height();
-        yuv.y = frame.bits(0);
-        yuv.yStride = frame.bytesPerLine(0);
-        if (yuv.format == YuvFrame::NV12) {
-            yuv.uv = frame.bits(1);
-            yuv.uvStride = frame.bytesPerLine(1);
-        }
-        image = toUprightImage(yuv, rotation);
-        frame.unmap();
-    } else {
-        // Not from a V4L2 camera of this app's formats (another platform's).
-        frame.unmap();
-        image = frame.toImage();
-        if (rotation && !image.isNull())
-            image = image.transformed(QTransform().rotate(rotation));
-    }
-    if (image.isNull())
-        return QStringLiteral("cannot convert the frame");
-    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
-        return QStringLiteral("cannot make %1").arg(QFileInfo(path).absolutePath());
-    QImageWriter writer(path, "jpeg");
-    writer.setQuality(92);
-    if (!writer.write(image))
-        return writer.errorString();
-    *size = image.size();
-    return {};
+    const QStringList parts = qEnvironmentVariable(name).split(QLatin1Char('x'));
+    if (parts.size() != 2)
+        return std::nullopt;
+    const QSize s(parts[0].toInt(), parts[1].toInt());
+    return s.isEmpty() ? std::nullopt : std::optional<QSize>(s);
 }
 
 } // namespace
@@ -101,13 +77,57 @@ Controller::Controller(bool demo, QObject *parent)
     : QObject(parent)
     , m_demo(demo)
 {
-    m_stillTimeout.setSingleShot(true);
-    m_stillTimeout.setInterval(StillTimeoutMs);
-    connect(&m_stillTimeout, &QTimer::timeout, this, [this] {
-        if (m_stillPending)
-            finishStill({}, {}, QStringLiteral("no frame from the camera"));
+    m_worker = new CameraWorker;
+    m_worker->setLogFps(qEnvironmentVariableIntValue("OMACAM_FPS") == 1);
+    m_worker->moveToThread(&m_thread);
+    // The camera stops on its own thread as that thread ends.
+    CameraWorker *worker = m_worker;
+    connect(&m_thread, &QThread::finished, worker, [worker] { worker->close(); }, Qt::DirectConnection);
+    connect(m_worker, &CameraWorker::firstFrame, this, &Controller::onFirstFrame);
+    connect(m_worker, &CameraWorker::failed, this, &Controller::onFailed);
+    connect(m_worker, &CameraWorker::stillDone, this, &Controller::onStillDone);
+    connect(m_worker, &CameraWorker::fps, this, [this](double perSecond) {
+        log(QStringLiteral("%1: %2 fps").arg(m_current >= 0 ? cameraNames().value(m_current) : QString())
+                .arg(perSecond, 0, 'f', 1));
     });
-    m_logFps = qEnvironmentVariableIntValue("OMACAM_FPS") == 1;
+    connect(m_worker, &CameraWorker::liveImage, this, [this](const QImage &image) {
+        if (auto *item = qobject_cast<FrameItem *>(m_frameItem.data()))
+            item->setImage(image);
+    });
+    m_thread.setObjectName(QStringLiteral("camera"));
+    m_thread.start();
+
+    m_startTimeout.setSingleShot(true);
+    m_startTimeout.setInterval(StartTimeoutMs);
+    connect(&m_startTimeout, &QTimer::timeout, this, [this] {
+        if (m_started || m_current < 0)
+            return;
+        log(QStringLiteral("%1 sent no frame in %2 s").arg(m_cameras[m_current].id).arg(StartTimeoutMs / 1000));
+        Q_EMIT toast(QStringLiteral("The camera didn't start"));
+    });
+    m_photoTimeout.setSingleShot(true);
+    m_photoTimeout.setInterval(PhotoTimeoutMs);
+    connect(&m_photoTimeout, &QTimer::timeout, this, [this] {
+        if (!m_busy)
+            return;
+        log(QStringLiteral("photo failed: no answer from the camera"));
+        Q_EMIT toast(QStringLiteral("Couldn't take the photo"));
+        Q_EMIT photoFailed(QStringLiteral("no answer from the camera"));
+        endPhoto();
+    });
+
+    m_panelPortrait = panelPortrait().value_or(true);
+    if (QScreen *screen = QGuiApplication::primaryScreen()) {
+        m_screen = screen;
+        if (!panelPortrait()) {
+            // No DRM or framebuffer to ask: the screen's physical size is
+            // the panel's own, where the compositor says it.
+            const QSizeF mm = screen->physicalSize();
+            if (!mm.isEmpty() && mm.width() != mm.height())
+                m_panelPortrait = mm.height() > mm.width();
+        }
+        connect(screen, &QScreen::orientationChanged, this, &Controller::updateRotation);
+    }
     connect(&m_devices, &QMediaDevices::videoInputsChanged, this, &Controller::refresh);
     const QString latest = latestPhoto(picturesDirectory());
     if (!latest.isEmpty())
@@ -119,8 +139,15 @@ Controller::Controller(bool demo, QObject *parent)
 
 Controller::~Controller()
 {
-    m_session.setCamera(nullptr);
-    m_camera.reset();
+    // Stop the camera on its thread (as the thread ends); never wait long
+    // for it. A camera stuck in the kernel is left to the process's exit.
+    m_thread.quit();
+    if (!m_thread.wait(3000)) {
+        log(QStringLiteral("the camera did not stop in 3 s"));
+        return;
+    }
+    QThreadPool::globalInstance()->waitForDone(3000);
+    delete m_worker;
 }
 
 bool Controller::canSwitch() const
@@ -145,12 +172,20 @@ bool Controller::front() const
 
 int Controller::rotation() const
 {
-    return m_current >= 0 ? m_cameras[m_current].rotation() : 0;
+    // On the CPU path the pictures come turned already.
+    return m_software ? 0 : m_rotation;
 }
 
 bool Controller::mirrored() const
 {
     return m_current >= 0 && m_cameras[m_current].mirrored();
+}
+
+QSize Controller::previewTargetSize() const
+{
+    if (const auto s = sizeFromEnv("OMACAM_PREVIEW"))
+        return *s;
+    return previewTarget(memoryKiB(), m_software);
 }
 
 void Controller::refresh()
@@ -175,7 +210,8 @@ void Controller::refresh()
     m_lenses = pickLenses(m_cameras);
     QStringList names;
     for (const CameraInfo &c : std::as_const(m_cameras))
-        names.append(QStringLiteral("%1=%2 (turn %3, %4)").arg(shortLabel(c.card), c.id).arg(c.rotation())
+        names.append(QStringLiteral("%1=%2 (sensor rotation %3, %4)").arg(shortLabel(c.card), c.id)
+                         .arg(c.sensorRotation ? QString::number(*c.sensorRotation) : QStringLiteral("none"))
                          .arg(c.front() ? QStringLiteral("front") : QStringLiteral("back")));
     log(QStringLiteral("cameras: %1").arg(names.isEmpty() ? QStringLiteral("none") : names.join(QLatin1String(", "))));
     // A node that could not be opened (no permission, busy) is no camera to
@@ -188,24 +224,23 @@ void Controller::refresh()
         if (m_cameras[i].id == currentId)
             next = i;
     }
-    if (next >= 0 && m_camera) {
+    if (next >= 0) {
         // The camera that streams is still there: keep it streaming.
         m_current = next;
         Q_EMIT changed();
         return;
     }
-    if (next < 0)
-        next = m_lenses.back >= 0 ? m_lenses.back : m_lenses.front;
+    next = m_lenses.back >= 0 ? m_lenses.back : m_lenses.front;
     m_current = -2; // (re)start whatever select() is given
     select(next);
 }
 
-QCameraFormat Controller::qtFormat(const Mode &mode) const
+QCameraFormat Controller::qtFormat(int camera, const Mode &mode) const
 {
     QCameraFormat best;
-    if (m_current < 0)
+    if (camera < 0 || camera >= m_qtCameras.size())
         return best;
-    for (const QCameraFormat &f : m_qtCameras[m_current].videoFormats()) {
+    for (const QCameraFormat &f : m_qtCameras[camera].videoFormats()) {
         if (fromQt(f.pixelFormat()) == mode.format && f.resolution() == mode.size
             && (best.isNull() || f.maxFrameRate() > best.maxFrameRate()))
             best = f;
@@ -217,43 +252,114 @@ void Controller::select(int index)
 {
     if (index == m_current)
         return;
-    if (m_stillPending)
-        finishStill({}, {}, QStringLiteral("the camera changed"));
-    // One camera streams at a time: an ISP serves one at once, so the old one
-    // stops and closes before the next opens.
-    m_session.setCamera(nullptr);
-    m_camera.reset();
+    if (m_busy) {
+        Q_EMIT photoFailed(QStringLiteral("the camera changed"));
+        endPhoto();
+    }
     m_current = index >= 0 && index < m_cameras.size() ? index : -1;
+    m_started = false;
+    m_frameSize = {};
+    const int token = ++m_token;
+    if (!m_attached) {
+        Q_EMIT changed(); // attach() opens it
+        return;
+    }
+    QCameraDevice device;
+    QCameraFormat format;
     if (m_current >= 0) {
         const CameraInfo &info = m_cameras[m_current];
-        m_preview = *previewMode(info.modes);
-        m_camera = std::make_unique<QCamera>(m_qtCameras[m_current]);
-        const QCameraFormat format = qtFormat(m_preview);
-        if (!format.isNull())
-            m_camera->setCameraFormat(format);
-        connect(m_camera.get(), &QCamera::errorOccurred, this, [this](QCamera::Error, const QString &text) {
-            log(QStringLiteral("camera error: %1").arg(text));
-            Q_EMIT toast(text.isEmpty() ? QStringLiteral("The camera stopped") : text);
-            if (m_stillPending)
-                finishStill({}, {}, text);
-        });
-        m_session.setCamera(m_camera.get());
+        m_preview = *previewMode(info.modes, previewTargetSize());
+        device = m_qtCameras[m_current];
+        format = qtFormat(m_current, m_preview);
         log(QStringLiteral("%1 (%2): %3x%4 %5").arg(info.card, info.id).arg(m_preview.size.width())
                 .arg(m_preview.size.height()).arg(QLatin1String(name(m_preview.format))));
-        m_camera->start();
+        m_startTimeout.start();
+    } else {
+        m_startTimeout.stop();
     }
+    updateRotation();
+    CameraWorker *worker = m_worker;
+    QMetaObject::invokeMethod(worker, [worker, token, device, format] { worker->open(token, device, format); },
+                              Qt::QueuedConnection);
     Q_EMIT changed();
 }
 
-void Controller::attach(QObject *videoOutput)
+void Controller::updateRotation()
 {
-    if (m_sink)
-        disconnect(m_sink, nullptr, this, nullptr);
-    m_output = videoOutput;
-    m_session.setVideoOutput(videoOutput);
-    m_sink = videoOutput ? videoOutput->property("videoSink").value<QVideoSink *>() : nullptr;
-    if (m_sink)
-        connect(m_sink, &QVideoSink::videoFrameChanged, this, &Controller::onFrame);
+    int turn = 0;
+    if (m_current >= 0) {
+        const QSize frame = m_frameSize.isValid() ? m_frameSize : m_preview.size;
+        const int device = deviceRotation(m_cameras[m_current], frame, m_panelPortrait);
+        const int output = m_screen ? outputTransform(m_screen->orientation(), m_panelPortrait) : 0;
+        turn = windowRotation(device, output);
+    }
+    const bool moved = turn != m_rotation;
+    m_rotation = turn;
+    if (m_software) {
+        // Every STEP-th pixel, as long as the turned picture still covers the window.
+        int step = 1;
+        const QSize frame = m_frameSize.isValid() ? m_frameSize : m_preview.size;
+        if (frame.isValid() && m_windowPixels.isValid()) {
+            const bool turned = turn % 180 == 90;
+            const QSize shown = turned ? frame.transposed() : frame;
+            step = qMax(1, qMin(shown.width() / qMax(1, m_windowPixels.width()),
+                                shown.height() / qMax(1, m_windowPixels.height())));
+        }
+        m_worker->setSoftware(true, turn, step);
+    }
+    if (moved)
+        Q_EMIT changed();
+}
+
+void Controller::attach(QObject *videoOutput, QObject *frameItem)
+{
+    m_frameItem = frameItem;
+    QQuickWindow *window = nullptr;
+    if (auto *item = qobject_cast<QQuickItem *>(videoOutput))
+        window = item->window();
+    m_software = window && window->rendererInterface()
+        && window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+    if (window) {
+        auto measure = [this, window] {
+            m_windowPixels = window->size() * window->devicePixelRatio();
+            updateRotation();
+        };
+        connect(window, &QWindow::widthChanged, this, measure);
+        connect(window, &QWindow::heightChanged, this, measure);
+        m_windowPixels = window->size() * window->devicePixelRatio();
+    }
+    log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
+            .arg(memoryKiB() / 1024));
+    if (m_software)
+        m_worker->setSoftware(true, m_rotation, 1);
+    else
+        m_worker->setOutput(videoOutput ? videoOutput->property("videoSink").value<QVideoSink *>() : nullptr);
+    m_attached = true;
+    if (!m_demo) {
+        const int index = m_current;
+        m_current = -2;
+        select(index);
+    }
+}
+
+void Controller::onFirstFrame(int token, QSize size)
+{
+    if (token != m_token)
+        return;
+    m_started = true;
+    m_startTimeout.stop();
+    log(QStringLiteral("first frame: %1x%2").arg(size.width()).arg(size.height()));
+    m_frameSize = size;
+    updateRotation();
+    Q_EMIT firstFrame();
+}
+
+void Controller::onFailed(int token, const QString &text)
+{
+    if (token != m_token)
+        return;
+    log(QStringLiteral("camera error: %1").arg(text));
+    Q_EMIT toast(text.isEmpty() ? QStringLiteral("The camera stopped") : text);
 }
 
 void Controller::switchCamera()
@@ -292,101 +398,32 @@ void Controller::toggleLens()
 
 void Controller::takePhoto()
 {
-    if (m_busy || m_current < 0 || !m_camera)
+    if (m_busy || m_current < 0 || !m_started)
         return;
     const auto still = stillMode(m_cameras[m_current].modes, m_preview.format);
     if (!still)
         return;
     m_busy = true;
+    m_photoToken = m_token;
     Q_EMIT busyChanged();
-    m_still = *still;
-    m_stillPending = true;
-    m_stillSwitched = !(m_still == m_preview);
-    m_stillSince.invalidate();
-    if (m_stillSwitched) {
-        const QCameraFormat format = qtFormat(m_still);
-        if (format.isNull()) {
-            m_still = m_preview;
-            m_stillSwitched = false;
-        } else {
-            m_camera->setCameraFormat(format);
-        }
-    }
-    m_stillTimeout.start();
-}
-
-void Controller::onFrame(const QVideoFrame &frame)
-{
-    if (!frame.isValid())
-        return;
-    if (!m_seenFrame) {
-        m_seenFrame = true;
-        log(QStringLiteral("first frame: %1x%2").arg(frame.width()).arg(frame.height()));
-        Q_EMIT firstFrame();
-    }
-    if (m_logFps) {
-        if (!m_fpsSince.isValid())
-            m_fpsSince.start();
-        ++m_frames;
-        if (m_fpsSince.elapsed() >= 1000) {
-            log(QStringLiteral("%1: %2 fps").arg(m_current >= 0 ? cameraNames().value(m_current) : QString())
-                    .arg(m_frames * 1000.0 / m_fpsSince.elapsed(), 0, 'f', 1));
-            m_frames = 0;
-            m_fpsSince.restart();
-        }
-    }
-    if (!m_stillPending || frame.size() != m_still.size)
-        return;
-    if (m_stillSwitched) {
-        if (!m_stillSince.isValid())
-            m_stillSince.start();
-        if (m_stillSince.elapsed() < StillSettleMs)
-            return;
-    }
-    m_stillPending = false;
-    m_stillTimeout.stop();
-    restorePreview();
-    const int turn = m_cameras[m_current].rotation();
+    m_photoTimeout.start();
+    // Upright as the picture on the screen is: the sensor's turn and the
+    // output's, so a photo taken in landscape is landscape.
+    const int turn = m_rotation;
+    const QCameraFormat format = qtFormat(m_current, *still);
+    const QSize size = format.isNull() ? QSize() : still->size;
     const QString path = stillPath(picturesDirectory());
-    QPointer<Controller> self(this);
-    QThreadPool::globalInstance()->start([self, frame, turn, path] {
-        QSize size;
-        const QString error = saveStill(frame, turn, path, &size);
-        QMetaObject::invokeMethod(
-            qApp, [self, path, size, error] {
-                if (self)
-                    self->finishStill(path, size, error);
-            },
-            Qt::QueuedConnection);
-    });
-}
-
-void Controller::restorePreview()
-{
-    if (!m_stillSwitched)
-        return;
-    m_stillSwitched = false;
-    // Never from inside Qt's frame delivery: changing the format there stops
-    // the stream and frees the buffers Qt's V4L2 camera is about to queue
-    // again once the frame has been handed out (a use after free). From the
-    // event loop instead, after that delivery has returned.
-    QPointer<QCamera> camera(m_camera.get());
-    const QCameraFormat format = qtFormat(m_preview);
+    const int token = m_token;
+    CameraWorker *worker = m_worker;
     QMetaObject::invokeMethod(
-        this, [camera, format] {
-            if (camera && !format.isNull())
-                camera->setCameraFormat(format);
-        },
+        worker, [worker, token, format, size, turn, path] { worker->takeStill(token, format, size, turn, path); },
         Qt::QueuedConnection);
 }
 
-void Controller::finishStill(const QString &path, QSize size, const QString &error)
+void Controller::onStillDone(int token, const QString &path, QSize size, const QString &error)
 {
-    if (m_stillPending) {
-        m_stillPending = false;
-        m_stillTimeout.stop();
-        restorePreview();
-    }
+    if (!m_busy || token != m_photoToken)
+        return;
     if (error.isEmpty() && !path.isEmpty()) {
         log(QStringLiteral("saved %1 (%2x%3)").arg(path).arg(size.width()).arg(size.height()));
         setLastPhoto(path);
@@ -396,6 +433,12 @@ void Controller::finishStill(const QString &path, QSize size, const QString &err
         Q_EMIT toast(QStringLiteral("Couldn't take the photo"));
         Q_EMIT photoFailed(error);
     }
+    endPhoto();
+}
+
+void Controller::endPhoto()
+{
+    m_photoTimeout.stop();
     m_busy = false;
     Q_EMIT busyChanged();
 }
@@ -410,18 +453,22 @@ void Controller::openLastPhoto()
 {
     if (!m_lastPhoto.isLocalFile() || !QFileInfo::exists(m_lastPhoto.toLocalFile()))
         return;
-    // Only where an image viewer is the default for JPEG.
+    // Only where an image viewer is the default for JPEG; asked without
+    // waiting for the answer.
     const QString xdgMime = QStandardPaths::findExecutable(QStringLiteral("xdg-mime"));
     const QString xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
     if (xdgMime.isEmpty() || xdgOpen.isEmpty())
         return;
-    QProcess query;
-    query.start(xdgMime, {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("image/jpeg")});
-    if (!query.waitForFinished(2000) || query.readAllStandardOutput().trimmed().isEmpty()) {
-        query.kill();
-        return;
-    }
-    QProcess::startDetached(xdgOpen, {m_lastPhoto.toLocalFile()});
+    auto *query = new QProcess(this);
+    const QString file = m_lastPhoto.toLocalFile();
+    connect(query, &QProcess::finished, this, [query, xdgOpen, file] {
+        if (!query->readAllStandardOutput().trimmed().isEmpty())
+            QProcess::startDetached(xdgOpen, {file});
+        query->deleteLater();
+    });
+    connect(query, &QProcess::errorOccurred, query, &QObject::deleteLater);
+    QTimer::singleShot(3000, query, [query] { query->kill(); });
+    query->start(xdgMime, {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("image/jpeg")});
 }
 
 } // namespace omacam

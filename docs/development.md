@@ -11,11 +11,44 @@ from user-pointer buffers, which the ISP does not offer, to mmap'd ones.
 What Qt does not know about a node, the app reads itself (`src/core/cameras.cpp`):
 `V4L2_CID_CAMERA_ORIENTATION` (front or back) and
 `V4L2_CID_CAMERA_SENSOR_ROTATION` (the picture's turn), and it leaves out
-codec (memory-to-memory) nodes. The VideoOutput turns the picture by the
-rotation and mirrors a front camera's.
+codec (memory-to-memory) nodes.
 
-- The live picture is the mode nearest 1920x1080 (NV12 before YUYV): turned,
-  a 1080x1920 phone panel pixel for pixel.
+The camera runs on its own thread (`src/worker.cpp`): opening, starting,
+switching and stopping a V4L2 camera are ioctls an ISP can take seconds over
+(its firmware powers sensors up and down), and none of them may freeze the
+window. A camera that sends no frame within 6 s shows "The camera didn't
+start"; quitting never waits more than 3 s for a camera.
+
+**The picture's turn** (`src/core/orientation.cpp`) is the sensor's and the
+output's together. V4L2's sensor rotation turns the frames upright for the
+device held upright in the panel's own orientation; the shell turns the
+whole output when the device turns (a wl_output transform), and the window
+with it, so the picture needs that turn as well: QtWayland reports the
+transform as the screen's orientation, read back against the panel's own
+shape (its DRM connector's mode, else the framebuffer's). The front camera
+is mirrored after the turn, across the picture as seen. Photos are turned
+the same way, so a photo taken in landscape is landscape. A built-in camera
+whose driver does not report the sensor rotation (the A9's and A7's ISP; the
+A10's does) and streams landscape frames on a portrait panel is taken to read
+out landscape, as phone and tablet cameras do (Apple's AVFoundation delivers
+landscape-right buffers from every iPhone and iPad camera, front and back):
+V4L2's 270.
+
+**Drawing.** With a GPU the VideoOutput draws the frames (NV12 to RGB in a
+shader); frames go to it straight from the camera thread and it keeps only
+the newest. Where Qt Quick draws on the CPU (its software renderer, on boards
+without a GPU driver) a VideoOutput draws nothing: the frames are then turned
+into an RGB picture already turned (and, where the window is smaller than the
+frame, every n-th pixel) on a pool thread, one at a time, and a frame that
+arrives while the last is still being made is dropped (`FrameItem`). Qt's V4L2
+camera copies each frame once out of the driver's buffer: the Apple ISP only
+offers mmap'd buffers, which Qt does not hand out in place (it would with
+user-pointer buffers), so there is no zero-copy path through Qt here.
+
+- The live picture: NV12 before YUYV; the mode whose shape is nearest
+  1920x1080's and the largest of those up to that size (turned, a 1080x1920
+  phone panel pixel for pixel). On a board with 2 GB of memory or less, or
+  drawing on the CPU, up to 1280x720 instead. `OMACAM_PREVIEW=WxH` sets it.
 - A photo switches the camera to its largest mode, waits 0.8 s for auto
   exposure to settle, takes the next frame, switches back, and converts the
   frame to an upright RGB picture in one pass on a worker thread (BT.601, as
@@ -69,11 +102,14 @@ starts it (`ci/smoke-test`): any QML error fails; pictures of the no-camera
 screen and of the controls on a phone and an iPad are kept as the run's
 artifact. Where the runner's kernel has `vivid`, the container also gets that
 virtual camera: Camera must stream it and save a photo at its largest mode,
-then, in a private session bus, take the camera and the photo a script asks
-for with `gdbus` (and refuse an unknown camera).
+measure the CPU path at 1920x1080 and 1280x720 (`measure.txt`), then, in a
+private session bus, switch between two virtual cameras with `gdbus` while
+the window must keep answering within a second, and take the photo a script
+asks for (and refuse an unknown camera).
 
 ## Not yet tested
 
-On a device: the ISP's picture and its turn on each camera, the front
-camera's mirror, the photo's switch to the largest mode and back (and how
-long it takes on an A10), touch on the controls, and the frame rate.
+On a device: the turn in every orientation on each camera (first reports
+came from the iPhone 6s Plus and iPad Air), the front camera's mirror,
+switching cameras on the A9, the photo's switch to the largest mode and back
+(and how long it takes on an A10), and the frame rate on the CPU path.

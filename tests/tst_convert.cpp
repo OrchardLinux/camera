@@ -139,6 +139,21 @@ private Q_SLOTS:
         QVERIFY(white(img.pixel(1, 0)));
     }
 
+    void everyOtherPixel()
+    {
+        // Step 2: half the size, the left (red) half still on the left, and
+        // turned in the same pass.
+        Nv12 f;
+        QImage img = toUprightImage(f.frame, 0, 2);
+        QCOMPARE(img.size(), QSize(2, 1));
+        QVERIFY(reddish(img.pixel(0, 0)));
+        QVERIFY(white(img.pixel(1, 0)));
+        img = toUprightImage(f.frame, 90, 2);
+        QCOMPARE(img.size(), QSize(1, 2));
+        QVERIFY(reddish(img.pixel(0, 0)));
+        QVERIFY(white(img.pixel(0, 1)));
+    }
+
     void invalid()
     {
         QVERIFY(toUprightImage(YuvFrame{}, 0).isNull());

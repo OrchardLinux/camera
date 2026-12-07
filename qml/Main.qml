@@ -26,12 +26,25 @@ Window {
     VideoOutput {
         id: picture
         anchors.fill: parent
-        visible: controller.available && !controller.demo
+        visible: controller.available && !controller.demo && !controller.software
         fillMode: VideoOutput.PreserveAspectCrop
         orientation: controller.rotation
         mirrored: controller.mirrored
-        Component.onCompleted: controller.attach(picture)
     }
+
+    // Where Qt Quick draws on the CPU, a VideoOutput draws nothing: the
+    // worker's pictures, turned already, mirrored here.
+    FrameItem {
+        id: frame
+        anchors.fill: parent
+        visible: controller.available && !controller.demo && controller.software
+        transform: Scale {
+            origin.x: frame.width / 2
+            xScale: controller.mirrored ? -1 : 1
+        }
+    }
+
+    Component.onCompleted: controller.attach(picture, frame)
 
     // OMACAM_DEMO: a stand-in picture for screenshots without a camera.
     Rectangle {

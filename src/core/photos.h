@@ -32,7 +32,9 @@ struct YuvFrame
 
 // The frame in RGB, turned ROTATION degrees clockwise (0, 90, 180, 270) in
 // the same pass. BT.601 limited range, as libswscale's default, which John
-// Beatty's app used. Never mirrored: photos are what the camera saw.
-QImage toUprightImage(const YuvFrame &frame, int rotation);
+// Beatty's app used. Never mirrored: photos are what the camera saw. STEP
+// takes every STEP-th pixel and row (the live picture where Qt Quick draws
+// on the CPU: smaller, for a fraction of the work).
+QImage toUprightImage(const YuvFrame &frame, int rotation, int step = 1);
 
 } // namespace omacam

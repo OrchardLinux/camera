@@ -164,13 +164,27 @@ private Q_SLOTS:
         QVERIFY(m);
         QCOMPARE(m->format, PixelFormat::NV12);
         QCOMPARE(m->size, QSize(1920, 1080));
+        QCOMPARE(previewMode(ispModes(), QSize(1280, 720))->size, QSize(1280, 720));
         m = previewMode({{PixelFormat::YUYV, QSize(640, 480)}, {PixelFormat::YUYV, QSize(1280, 720)}});
         QCOMPARE(m->format, PixelFormat::YUYV);
         QCOMPARE(m->size, QSize(1280, 720));
-        // Equally far: the larger.
-        m = previewMode({{PixelFormat::NV12, QSize(100, 100)}, {PixelFormat::NV12, QSize(300, 100)}}, QSize(200, 100));
-        QCOMPARE(m->size, QSize(300, 100));
+        // Nothing small enough: the smallest.
+        m = previewMode({{PixelFormat::NV12, QSize(4000, 3000)}, {PixelFormat::NV12, QSize(3000, 2000)}});
+        QCOMPARE(m->size, QSize(3000, 2000));
         QVERIFY(!previewMode({{PixelFormat::Other, QSize(1920, 1080)}}));
+    }
+
+    void a9FrontPreview()
+    {
+        // The A9's front camera lists no 1920x1080: its widescreen 1280x720
+        // (a binned preset), not 1600x1200 off the whole 5 MP sensor.
+        QList<Mode> front;
+        for (QSize s : {QSize(1024, 720), QSize(1376, 968), QSize(1280, 720), QSize(640, 360), QSize(1600, 1200),
+                        QSize(1024, 768), QSize(640, 480), QSize(2592, 1936)})
+            front.append({PixelFormat::NV12, s});
+        QCOMPARE(previewMode(front)->size, QSize(1280, 720));
+        QCOMPARE(previewMode(front, QSize(1280, 720))->size, QSize(1280, 720));
+        QCOMPARE(stillMode(front, PixelFormat::NV12)->size, QSize(2592, 1936));
     }
 
     void still()

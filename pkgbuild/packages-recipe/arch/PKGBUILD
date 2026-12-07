@@ -8,7 +8,7 @@
 
 pkgname=omacam
 _commit=COMMIT
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Camera for Omarchy A: the live picture of the device's cameras, and photos (Qt Quick, Qt Multimedia)"
 arch=('aarch64' 'armv7h')

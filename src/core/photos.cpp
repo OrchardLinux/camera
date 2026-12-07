@@ -42,9 +42,10 @@ inline quint32 rgb(int y, int u, int v)
 }
 } // namespace
 
-QImage toUprightImage(const YuvFrame &f, int rotation)
+QImage toUprightImage(const YuvFrame &f, int rotation, int step)
 {
-    const int w = f.width, h = f.height;
+    step = qMax(1, step);
+    const int w = f.width / step, h = f.height / step;
     if (w <= 0 || h <= 0 || !f.y || (f.format == YuvFrame::NV12 && !f.uv))
         return {};
     rotation = ((rotation % 360) + 360) % 360;
@@ -52,8 +53,9 @@ QImage toUprightImage(const YuvFrame &f, int rotation)
     QImage image(turned ? h : w, turned ? w : h, QImage::Format_RGB32);
     if (image.isNull())
         return {};
-    // Where source pixel (x, y) lands: base + x * stepX + y * stepY, in pixels
-    // of the destination (whose rows are exactly its width apart).
+    // Where output pixel (x, y), before the turn, lands: base + x * stepX +
+    // y * stepY, in pixels of the destination (whose rows are exactly its
+    // width apart).
     const qsizetype dw = image.width();
     qsizetype base = 0, stepX = 1, stepY = dw;
     switch (rotation) {
@@ -65,16 +67,20 @@ QImage toUprightImage(const YuvFrame &f, int rotation)
     Q_ASSERT(image.bytesPerLine() == dw * 4);
     quint32 *out = reinterpret_cast<quint32 *>(image.bits());
     for (int y = 0; y < h; ++y) {
+        const int sy = y * step;
         quint32 *row = out + base + y * stepY;
-        const uchar *luma = f.y + qsizetype(y) * f.yStride;
+        const uchar *luma = f.y + qsizetype(sy) * f.yStride;
         if (f.format == YuvFrame::NV12) {
-            const uchar *chroma = f.uv + qsizetype(y / 2) * f.uvStride;
-            for (int x = 0; x < w; ++x)
-                row[x * stepX] = rgb(luma[x], chroma[x & ~1], chroma[(x & ~1) + 1]);
+            const uchar *chroma = f.uv + qsizetype(sy / 2) * f.uvStride;
+            for (int x = 0; x < w; ++x) {
+                const int sx = x * step, c = sx & ~1;
+                row[x * stepX] = rgb(luma[sx], chroma[c], chroma[c + 1]);
+            }
         } else {
             for (int x = 0; x < w; ++x) {
-                const uchar *pair = luma + (x & ~1) * 2;
-                row[x * stepX] = rgb(luma[x * 2], pair[1], pair[3]);
+                const int sx = x * step;
+                const uchar *pair = luma + (sx & ~1) * 2;
+                row[x * stepX] = rgb(luma[sx * 2], pair[1], pair[3]);
             }
         }
     }

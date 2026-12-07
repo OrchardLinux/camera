@@ -89,8 +89,9 @@ struct Lenses
 };
 Lenses pickLenses(const QList<CameraInfo> &cameras);
 
-// The live picture's mode: NV12 before YUYV, the size nearest to TARGET
-// (1920x1080: turned, a 1080x1920 phone panel pixel for pixel).
+// The live picture's mode: NV12 before YUYV; the shape nearest TARGET's and
+// the largest of those up to its size (previewTarget(): 1920x1080, turned a
+// 1080x1920 phone panel pixel for pixel; 1280x720 on small boards).
 std::optional<Mode> previewMode(const QList<Mode> &modes, QSize target = QSize(1920, 1080));
 // A photo's mode: the largest size, in the preview's format where it can.
 std::optional<Mode> stillMode(const QList<Mode> &modes, PixelFormat prefer);
