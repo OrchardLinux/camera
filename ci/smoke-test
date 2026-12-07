@@ -109,10 +109,13 @@ if (( ${#nodes[@]} )); then
     fps=$(sed -n 's/^omacam: .*: \([0-9.]*\) fps$/\1/p' "/tmp/live-$size.log" | tail -n +3 | awk '{ s += $1; n++ } END { if (n) printf "%.1f", s / n }')
     read -r user sys real < "/tmp/live-$size.time"
     cpu=$(awk -v u="$user" -v s="$sys" -v r="$real" 'BEGIN { printf "%.0f", 100 * (u + s) / r }')
-    echo "preview $mode: ${fps:-?} fps shown, ${cpu}% of one core" | tee -a /out/measure.txt
+    per=$(awk -v u="$user" -v s="$sys" -v r="$real" -v f="${fps:-0}" 'BEGIN { if (f > 0) printf "%.1f", 1000 * (u + s) / (f * r); else print "?" }')
+    echo "preview $mode: ${fps:-?} fps shown, ${cpu}% of one core, ${per} ms of CPU per frame" | tee -a /out/measure.txt
     [[ -n $fps ]] || { echo "no frame rate at $size" >&2; exit 1; }
   done
   grep -q '^preview 1280x720:' /out/measure.txt || { echo "the CPU path did not choose 1280x720" >&2; exit 1; }
+  grep -q '^omacam: drawing on the CPU, [1-9][0-9]* MB of memory' /tmp/live-auto.log \
+    || { echo "the board's memory was not read" >&2; exit 1; }
 
   # Scripts, over the session bus, as with John Beatty's app: switch between
   # the two virtual cameras by node, back and forth, while the window keeps

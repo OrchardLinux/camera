@@ -50,12 +50,19 @@ std::optional<bool> portraitOf(const QByteArray &text)
     return h > w;
 }
 
-QByteArray firstLine(const QString &path)
+// Files under /proc and /sys say they are empty until read: read them whole,
+// never by their size or atEnd().
+QByteArray contents(const QString &path)
 {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
         return {};
-    return f.readLine();
+    return f.readAll();
+}
+
+QByteArray firstLine(const QString &path)
+{
+    return contents(path).split('\n').value(0);
 }
 } // namespace
 
@@ -74,11 +81,7 @@ std::optional<bool> panelPortrait(const QString &drm, const QString &fb)
 
 qint64 memoryKiB(const QString &meminfo)
 {
-    QFile f(meminfo);
-    if (!f.open(QIODevice::ReadOnly))
-        return 0;
-    while (!f.atEnd()) {
-        const QByteArray line = f.readLine();
+    for (const QByteArray &line : contents(meminfo).split('\n')) {
         if (line.startsWith("MemTotal:"))
             return line.mid(9).trimmed().split(' ').value(0).toLongLong();
     }
