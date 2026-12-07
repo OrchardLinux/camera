@@ -5,6 +5,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 #ifdef __linux__
@@ -199,21 +200,34 @@ qint64 area(QSize s)
 
 std::optional<Mode> previewMode(const QList<Mode> &modes, QSize target)
 {
+    // The picture fills the screen, cropped: the mode whose shape is nearest
+    // the target's (no pixels cropped away for nothing), the largest of those
+    // up to the target's size (a tenth more allowed). Nothing that small:
+    // the smallest mode.
+    const qint64 limit = area(target) * 11 / 10;
+    const double shape = double(target.width()) / qMax(1, target.height());
+    auto shapeOff = [shape](QSize s) { return std::abs(double(s.width()) / s.height() - shape); };
     for (PixelFormat format : {PixelFormat::NV12, PixelFormat::YUYV}) {
-        std::optional<Mode> best;
+        std::optional<Mode> best, smallest;
         for (const Mode &m : modes) {
             if (m.format != format || m.size.isEmpty())
+                continue;
+            if (!smallest || area(m.size) < area(smallest->size))
+                smallest = m;
+            if (area(m.size) > limit)
                 continue;
             if (!best) {
                 best = m;
                 continue;
             }
-            const qint64 d = std::llabs(area(m.size) - area(target)), bd = std::llabs(area(best->size) - area(target));
-            if (d < bd || (d == bd && area(m.size) > area(best->size)))
+            const double d = shapeOff(m.size), bd = shapeOff(best->size);
+            if (d < bd - 0.01 || (std::abs(d - bd) <= 0.01 && area(m.size) > area(best->size)))
                 best = m;
         }
         if (best)
             return best;
+        if (smallest)
+            return smallest;
     }
     return std::nullopt;
 }

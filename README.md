@@ -39,10 +39,12 @@ Adapted from John Beatty's ([johnbeatty](https://github.com/johnbeatty)) camera 
 ([johnbeatty/camera](https://github.com/johnbeatty/camera), MIT): its
 behaviour and its camera discovery.
 
-**State:** the designed interface is in; CI builds the package for aarch64
-and armv7h, runs the unit tests, starts it headless and, where the runner
-has the kernel's virtual camera, streams it and takes a photo. Not yet tried
-on a device.
+**State:** in Omarchy A since 0.1.0, first tried on devices by ricktav
+(iPhone 6s Plus, iPad Air). CI builds the package for aarch64 and armv7h,
+runs the unit tests, starts it headless and, with the kernel's virtual
+cameras, streams them, switches between them and takes photos.
+
+**Not yet:** video recording (asked for; not in the design yet).
 
 - How it works and how to build it: [docs/development.md](docs/development.md)
 

@@ -68,9 +68,9 @@ jobs:
       - name: A virtual camera
         if: matrix.arch == 'aarch64'
         run: |
-          if ! sudo modprobe vivid n_devs=1 node_types=0x1 2>/dev/null; then
+          if ! sudo modprobe vivid n_devs=2 node_types=0x1,0x1 2>/dev/null; then
             sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || true
-            sudo modprobe vivid n_devs=1 node_types=0x1 2>/dev/null || true
+            sudo modprobe vivid n_devs=2 node_types=0x1,0x1 2>/dev/null || true
           fi
           if ls /dev/video* >/dev/null 2>&1; then
             ls -l /dev/video*
@@ -94,6 +94,7 @@ jobs:
           path: |
             packages/out/*.png
             packages/out/*.jpg
+            packages/out/measure.txt
           if-no-files-found: error
           retention-days: 7
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omacam VERSION 0.1.0 DESCRIPTION "Camera for Omarchy A" LANGUAGES CXX)
+project(omacam VERSION 0.1.1 DESCRIPTION "Camera for Omarchy A" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,7 @@ add_compile_definitions(QT_NO_KEYWORDS)
 # photo names and the frame-to-picture conversion.
 add_library(omacam_core STATIC
     src/core/cameras.cpp src/core/cameras.h
+    src/core/orientation.cpp src/core/orientation.h
     src/core/photos.cpp src/core/photos.h
 )
 target_include_directories(omacam_core PUBLIC src)
@@ -27,7 +28,9 @@ if(OMACAM_BUILD_APP)
         src/main.cpp
         src/actions.cpp src/actions.h
         src/controller.cpp src/controller.h
+        src/frameitem.cpp src/frameitem.h
         src/theme.cpp src/theme.h
+        src/worker.cpp src/worker.h
     )
     qt_add_qml_module(omacam
         URI Omacam
@@ -47,7 +50,7 @@ endif()
 if(OMACAM_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
-    foreach(name cameras photos convert)
+    foreach(name cameras photos convert orientation)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp)
         target_link_libraries(tst_${name} PRIVATE omacam_core Qt6::Test)
         add_test(NAME ${name} COMMAND tst_${name})
