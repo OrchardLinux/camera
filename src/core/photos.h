@@ -37,4 +37,9 @@ struct YuvFrame
 // on the CPU: smaller, for a fraction of the work).
 QImage toUprightImage(const YuvFrame &frame, int rotation, int step = 1);
 
+// Like toUprightImage, but crops the upright frame to fill TARGET and scales
+// to at most TARGET in the same single pass (sequential destination writes),
+// avoiding wasted work on cropped-off pixels or extra CPU scaling.
+QImage toUprightImage(const YuvFrame &frame, int rotation, QSize target);
+
 } // namespace omacam

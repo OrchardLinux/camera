@@ -1,8 +1,10 @@
 #include "photos.h"
+#include "orientation.h"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QVarLengthArray>
 
 namespace omacam {
 
@@ -40,6 +42,105 @@ inline quint32 rgb(int y, int u, int v)
     const int b = clamp((c + 516 * d + 128) >> 8);
     return 0xff000000u | quint32(r) << 16 | quint32(g) << 8 | quint32(b);
 }
+
+// Converts a cropped region of an upright NV12 or YUYV frame into an RGB32
+// QImage of size OUT in one pass, always writing destination rows sequentially
+// (no vertical-stride cache misses on 90/270 degree rotations).
+QImage convertRegion(const YuvFrame &f, int rotation, const QVarLengthArray<int, 1024> &rxMap,
+                     const QVarLengthArray<int, 1024> &ryMap)
+{
+    const int outW = int(rxMap.size()), outH = int(ryMap.size());
+    if (outW <= 0 || outH <= 0 || !f.y || (f.format == YuvFrame::NV12 && !f.uv))
+        return {};
+    QImage image(outW, outH, QImage::Format_RGB32);
+    if (image.isNull())
+        return {};
+
+    const int lastX = f.width - 1, lastY = f.height - 1;
+    QVarLengthArray<qsizetype, 1024> colY(outW), colUv(outW);
+    QVarLengthArray<qsizetype, 1024> rowY(outH), rowUv(outH);
+
+    if (f.format == YuvFrame::NV12) {
+        auto mapX = [](int sx, qsizetype *yOff, qsizetype *uvOff) {
+            *yOff = sx;
+            *uvOff = sx & ~1;
+        };
+        auto mapY = [&](int sy, qsizetype *yOff, qsizetype *uvOff) {
+            *yOff = qsizetype(sy) * f.yStride;
+            *uvOff = qsizetype(sy >> 1) * f.uvStride;
+        };
+        for (int ox = 0; ox < outW; ++ox) {
+            const int rx = rxMap[ox];
+            switch (rotation) {
+            case 90: mapY(lastY - rx, &colY[ox], &colUv[ox]); break;
+            case 180: mapX(lastX - rx, &colY[ox], &colUv[ox]); break;
+            case 270: mapY(rx, &colY[ox], &colUv[ox]); break;
+            default: mapX(rx, &colY[ox], &colUv[ox]); break;
+            }
+        }
+        for (int oy = 0; oy < outH; ++oy) {
+            const int ry = ryMap[oy];
+            switch (rotation) {
+            case 90: mapX(ry, &rowY[oy], &rowUv[oy]); break;
+            case 180: mapY(lastY - ry, &rowY[oy], &rowUv[oy]); break;
+            case 270: mapX(lastX - ry, &rowY[oy], &rowUv[oy]); break;
+            default: mapY(ry, &rowY[oy], &rowUv[oy]); break;
+            }
+        }
+        const uchar *const yBase = f.y;
+        const uchar *const uvBase = f.uv;
+        for (int oy = 0; oy < outH; ++oy) {
+            auto *dst = reinterpret_cast<quint32 *>(image.scanLine(oy));
+            const uchar *const yRow = yBase + rowY[oy];
+            const uchar *const uvRow = uvBase + rowUv[oy];
+            for (int ox = 0; ox < outW; ++ox) {
+                const uchar *const uv = uvRow + colUv[ox];
+                dst[ox] = rgb(yRow[colY[ox]], uv[0], uv[1]);
+            }
+        }
+        return image;
+    }
+
+    // YUYV: packed 4 bytes per 2 pixels [Y0 U Y1 V].
+    auto mapYuyvX = [](int sx, qsizetype *yOff, qsizetype *uvOff) {
+        *yOff = qsizetype(sx) * 2;
+        *uvOff = qsizetype(sx & ~1) * 2;
+    };
+    auto mapYuyvY = [&](int sy, qsizetype *yOff, qsizetype *uvOff) {
+        const qsizetype off = qsizetype(sy) * f.yStride;
+        *yOff = off;
+        *uvOff = off;
+    };
+    for (int ox = 0; ox < outW; ++ox) {
+        const int rx = rxMap[ox];
+        switch (rotation) {
+        case 90: mapYuyvY(lastY - rx, &colY[ox], &colUv[ox]); break;
+        case 180: mapYuyvX(lastX - rx, &colY[ox], &colUv[ox]); break;
+        case 270: mapYuyvY(rx, &colY[ox], &colUv[ox]); break;
+        default: mapYuyvX(rx, &colY[ox], &colUv[ox]); break;
+        }
+    }
+    for (int oy = 0; oy < outH; ++oy) {
+        const int ry = ryMap[oy];
+        switch (rotation) {
+        case 90: mapYuyvX(ry, &rowY[oy], &rowUv[oy]); break;
+        case 180: mapYuyvY(lastY - ry, &rowY[oy], &rowUv[oy]); break;
+        case 270: mapYuyvX(lastX - ry, &rowY[oy], &rowUv[oy]); break;
+        default: mapYuyvY(ry, &rowY[oy], &rowUv[oy]); break;
+        }
+    }
+    const uchar *const base = f.y;
+    for (int oy = 0; oy < outH; ++oy) {
+        auto *dst = reinterpret_cast<quint32 *>(image.scanLine(oy));
+        const uchar *const yRow = base + rowY[oy];
+        const uchar *const uvRow = base + rowUv[oy];
+        for (int ox = 0; ox < outW; ++ox) {
+            const uchar *const pair = uvRow + colUv[ox];
+            dst[ox] = rgb(yRow[colY[ox]], pair[1], pair[3]);
+        }
+    }
+    return image;
+}
 } // namespace
 
 QImage toUprightImage(const YuvFrame &f, int rotation, int step)
@@ -50,41 +151,42 @@ QImage toUprightImage(const YuvFrame &f, int rotation, int step)
         return {};
     rotation = ((rotation % 360) + 360) % 360;
     const bool turned = rotation == 90 || rotation == 270;
-    QImage image(turned ? h : w, turned ? w : h, QImage::Format_RGB32);
-    if (image.isNull())
+    const int outW = turned ? h : w;
+    const int outH = turned ? w : h;
+    QVarLengthArray<int, 1024> rxMap(outW), ryMap(outH);
+    for (int ox = 0; ox < outW; ++ox)
+        rxMap[ox] = (rotation == 90) ? (f.height - 1 - (h - 1 - ox) * step) : (ox * step);
+    for (int oy = 0; oy < outH; ++oy)
+        ryMap[oy] = (rotation == 180) ? (f.height - 1 - (h - 1 - oy) * step)
+                  : (rotation == 270) ? (f.width - 1 - (w - 1 - oy) * step)
+                  : (oy * step);
+    if (rotation == 180) {
+        for (int ox = 0; ox < outW; ++ox)
+            rxMap[ox] = f.width - 1 - (w - 1 - ox) * step;
+    }
+    return convertRegion(f, rotation, rxMap, ryMap);
+}
+
+QImage toUprightImage(const YuvFrame &f, int rotation, QSize target)
+{
+    if (f.width <= 0 || f.height <= 0 || !f.y || (f.format == YuvFrame::NV12 && !f.uv))
         return {};
-    // Where output pixel (x, y), before the turn, lands: base + x * stepX +
-    // y * stepY, in pixels of the destination (whose rows are exactly its
-    // width apart).
-    const qsizetype dw = image.width();
-    qsizetype base = 0, stepX = 1, stepY = dw;
-    switch (rotation) {
-    case 90: base = h - 1; stepX = dw; stepY = -1; break;
-    case 180: base = qsizetype(h - 1) * w + (w - 1); stepX = -1; stepY = -qsizetype(w); break;
-    case 270: base = qsizetype(w - 1) * h; stepX = -qsizetype(h); stepY = 1; break;
-    default: break;
-    }
-    Q_ASSERT(image.bytesPerLine() == dw * 4);
-    quint32 *out = reinterpret_cast<quint32 *>(image.bits());
-    for (int y = 0; y < h; ++y) {
-        const int sy = y * step;
-        quint32 *row = out + base + y * stepY;
-        const uchar *luma = f.y + qsizetype(sy) * f.yStride;
-        if (f.format == YuvFrame::NV12) {
-            const uchar *chroma = f.uv + qsizetype(sy / 2) * f.uvStride;
-            for (int x = 0; x < w; ++x) {
-                const int sx = x * step, c = sx & ~1;
-                row[x * stepX] = rgb(luma[sx], chroma[c], chroma[c + 1]);
-            }
-        } else {
-            for (int x = 0; x < w; ++x) {
-                const int sx = x * step;
-                const uchar *pair = luma + (sx & ~1) * 2;
-                row[x * stepX] = rgb(luma[sx * 2], pair[1], pair[3]);
-            }
-        }
-    }
-    return image;
+    if (!target.isValid())
+        return toUprightImage(f, rotation, 1);
+    rotation = ((rotation % 360) + 360) % 360;
+    const bool turned = rotation == 90 || rotation == 270;
+    const QSize upright(turned ? f.height : f.width, turned ? f.width : f.height);
+    const QRect crop = cropToFill(upright, target).toAlignedRect().intersected(QRect(QPoint(0, 0), upright));
+    if (crop.isEmpty())
+        return {};
+    const int outW = qMin(target.width(), crop.width());
+    const int outH = qMin(target.height(), crop.height());
+    QVarLengthArray<int, 1024> rxMap(outW), ryMap(outH);
+    for (int ox = 0; ox < outW; ++ox)
+        rxMap[ox] = crop.x() + int((qint64(2 * ox + 1) * crop.width()) / (2 * outW));
+    for (int oy = 0; oy < outH; ++oy)
+        ryMap[oy] = crop.y() + int((qint64(2 * oy + 1) * crop.height()) / (2 * outH));
+    return convertRegion(f, rotation, rxMap, ryMap);
 }
 
 } // namespace omacam

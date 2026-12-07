@@ -295,18 +295,8 @@ void Controller::updateRotation()
     }
     const bool moved = turn != m_rotation;
     m_rotation = turn;
-    if (m_software) {
-        // Every STEP-th pixel, as long as the turned picture still covers the window.
-        int step = 1;
-        const QSize frame = m_frameSize.isValid() ? m_frameSize : m_preview.size;
-        if (frame.isValid() && m_windowPixels.isValid()) {
-            const bool turned = turn % 180 == 90;
-            const QSize shown = turned ? frame.transposed() : frame;
-            step = qMax(1, qMin(shown.width() / qMax(1, m_windowPixels.width()),
-                                shown.height() / qMax(1, m_windowPixels.height())));
-        }
-        m_worker->setSoftware(true, turn, step);
-    }
+    if (m_software)
+        m_worker->setSoftware(true, turn, m_windowPixels);
     if (moved)
         Q_EMIT changed();
 }
@@ -331,7 +321,7 @@ void Controller::attach(QObject *videoOutput, QObject *frameItem)
     log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
             .arg(memoryKiB() / 1024));
     if (m_software)
-        m_worker->setSoftware(true, m_rotation, 1);
+        m_worker->setSoftware(true, m_rotation, m_windowPixels);
     else
         m_worker->setOutput(videoOutput ? videoOutput->property("videoSink").value<QVideoSink *>() : nullptr);
     m_attached = true;

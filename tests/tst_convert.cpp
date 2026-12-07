@@ -154,6 +154,20 @@ private Q_SLOTS:
         QVERIFY(white(img.pixel(0, 1)));
     }
 
+    void croppedTarget()
+    {
+        // 4x2 rotated 90° -> 2x4 upright (top 2 rows red, bottom 2 rows white).
+        // Cropped to a 2x2 square target: middle 2 rows (1 red, 1 white).
+        Nv12 f;
+        const QImage img = toUprightImage(f.frame, 90, QSize(2, 2));
+        QCOMPARE(img.size(), QSize(2, 2));
+        QVERIFY(reddish(img.pixel(0, 0)));
+        QVERIFY(white(img.pixel(0, 1)));
+        // Never upscales beyond the cropped source region.
+        const QImage capped = toUprightImage(f.frame, 90, QSize(100, 100));
+        QCOMPARE(capped.size(), QSize(2, 2));
+    }
+
     void invalid()
     {
         QVERIFY(toUprightImage(YuvFrame{}, 0).isNull());

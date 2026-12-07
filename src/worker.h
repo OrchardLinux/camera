@@ -38,7 +38,7 @@ public:
     // From any thread. The VideoOutput's sink, or the software path: then
     // each frame is drawn turned ROTATION degrees, every STEP-th pixel.
     void setOutput(QVideoSink *sink);
-    void setSoftware(bool on, int rotation, int step);
+    void setSoftware(bool on, int rotation, QSize targetSize = {});
     void setLogFps(bool on) { m_logFps = on; }
 
     // On the worker's thread (queued).
@@ -68,7 +68,8 @@ private:
     QMutex m_lock; // guards the three below
     QPointer<QVideoSink> m_output;
     bool m_software = false;
-    int m_liveRotation = 0, m_liveStep = 1;
+    int m_liveRotation = 0;
+    QSize m_liveTarget;
     std::atomic<bool> m_converting{false};
 
     bool m_stillPending = false, m_stillSwitched = false;
