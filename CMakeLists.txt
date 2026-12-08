@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omacam VERSION 0.1.1 DESCRIPTION "Camera for Omarchy A" LANGUAGES CXX)
+project(omacam VERSION 0.1.2 DESCRIPTION "Camera for Omarchy A" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
