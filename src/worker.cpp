@@ -36,31 +36,31 @@ bool toYuv(const QVideoFrame &frame, YuvFrame *yuv)
     return true;
 }
 
-// FRAME as a picture turned ROTATION degrees, every STEP-th pixel.
-QImage picture(QVideoFrame frame, int rotation, int step)
+// FRAME as a picture turned ROTATION degrees, cropped/scaled to TARGET when valid.
+QImage picture(QVideoFrame frame, int rotation, QSize target)
 {
     if (!frame.map(QVideoFrame::ReadOnly))
         return {};
     YuvFrame yuv;
     QImage image;
     if (toYuv(frame, &yuv)) {
-        image = toUprightImage(yuv, rotation, step);
+        image = target.isValid() ? toUprightImage(yuv, rotation, target) : toUprightImage(yuv, rotation, 1);
         frame.unmap();
     } else {
         // Not one of this app's V4L2 formats (another platform's camera).
         frame.unmap();
         image = frame.toImage();
-        if (!image.isNull() && step > 1)
-            image = image.scaled(image.size() / step);
         if (!image.isNull() && rotation)
             image = image.transformed(QTransform().rotate(rotation));
+        if (!image.isNull() && target.isValid() && (image.width() > target.width() || image.height() > target.height()))
+            image = image.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::FastTransformation);
     }
     return image;
 }
 
 QString saveStill(const QVideoFrame &frame, int rotation, const QString &path, QSize *size)
 {
-    const QImage image = picture(frame, rotation, 1);
+    const QImage image = picture(frame, rotation, {});
     if (image.isNull())
         return QStringLiteral("cannot convert the frame");
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
@@ -89,12 +89,12 @@ void CameraWorker::setOutput(QVideoSink *sink)
     m_output = sink;
 }
 
-void CameraWorker::setSoftware(bool on, int rotation, int step)
+void CameraWorker::setSoftware(bool on, int rotation, QSize targetSize)
 {
     QMutexLocker lock(&m_lock);
     m_software = on;
     m_liveRotation = rotation;
-    m_liveStep = qMax(1, step);
+    m_liveTarget = targetSize;
 }
 
 void CameraWorker::open(int token, const QCameraDevice &device, const QCameraFormat &preview)
@@ -179,11 +179,12 @@ void CameraWorker::onFrame(const QVideoFrame &frame)
         QMutexLocker lock(&m_lock);
         if (m_software) {
             if (!m_converting.exchange(true)) {
-                const int rotation = m_liveRotation, step = m_liveStep;
+                const int rotation = m_liveRotation;
+                const QSize target = m_liveTarget;
                 // The worker outlives the pool's work (Controller waits for it).
                 CameraWorker *self = this;
-                QThreadPool::globalInstance()->start([self, frame, rotation, step] {
-                    const QImage image = picture(frame, rotation, step);
+                QThreadPool::globalInstance()->start([self, frame, rotation, target] {
+                    const QImage image = picture(frame, rotation, target);
                     Q_EMIT self->liveImage(image);
                     self->m_converting = false;
                 });
