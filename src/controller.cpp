@@ -52,6 +52,7 @@ Controller::Controller(bool demo, QObject *parent)
     : QObject(parent)
     , m_demo(demo)
 {
+    qRegisterMetaType<omacam::Nv12Frame>();
     m_worker = new CameraWorker;
     m_worker->setLogFps(qEnvironmentVariableIntValue("OMACAM_FPS") == 1);
     m_worker->moveToThread(&m_thread);
@@ -68,6 +69,10 @@ Controller::Controller(bool demo, QObject *parent)
     connect(m_worker, &CameraWorker::liveImage, this, [this](const QImage &image) {
         if (auto *item = qobject_cast<FrameItem *>(m_frameItem.data()))
             item->setImage(image);
+    });
+    connect(m_worker, &CameraWorker::liveNv12, this, [this](const Nv12Frame &frame) {
+        if (auto *item = qobject_cast<FrameItem *>(m_frameItem.data()))
+            item->setNv12Frame(frame);
     });
     m_thread.setObjectName(QStringLiteral("camera"));
     m_thread.start();
@@ -250,7 +255,7 @@ void Controller::updateRotation()
     }
     const bool moved = turn != m_rotation;
     m_rotation = turn;
-    m_worker->setLiveConfig(turn, m_windowPixels);
+    m_worker->setLiveConfig(turn, m_windowPixels, !m_software);
     if (moved)
         Q_EMIT changed();
 }
@@ -274,7 +279,7 @@ void Controller::attach(QObject *frameItem)
     }
     log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
             .arg(memoryKiB() / 1024));
-    m_worker->setLiveConfig(m_rotation, m_windowPixels);
+    m_worker->setLiveConfig(m_rotation, m_windowPixels, !m_software);
     m_attached = true;
     if (!m_demo) {
         const int index = m_current;

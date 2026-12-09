@@ -94,11 +94,12 @@ CameraWorker::~CameraWorker()
     close();
 }
 
-void CameraWorker::setLiveConfig(int rotation, QSize targetSize)
+void CameraWorker::setLiveConfig(int rotation, QSize targetSize, bool gpuNv12)
 {
     QMutexLocker lock(&m_lock);
     m_liveRotation = rotation;
     m_liveTarget = targetSize;
+    m_liveGpuNv12 = gpuNv12;
 }
 
 void CameraWorker::open(int token, const QString &devicePath, const Mode &preview)
@@ -423,15 +424,49 @@ void CameraWorker::onReadable()
     if (captureStillNow)
         stillCopy = copyFrame();
 
-    if (!m_converting.exchange(true)) {
-        OwnedYuv liveCopy = captureStillNow ? stillCopy : copyFrame();
-        int rotation = 0;
-        QSize target;
-        {
-            QMutexLocker lock(&m_lock);
-            rotation = m_liveRotation;
-            target = m_liveTarget;
+    int rotation = 0;
+    QSize target;
+    bool gpuNv12 = false;
+    {
+        QMutexLocker lock(&m_lock);
+        rotation = m_liveRotation;
+        target = m_liveTarget;
+        gpuNv12 = m_liveGpuNv12;
+    }
+
+    if (gpuNv12 && m_pixelFormat == PixelFormat::NV12 && (m_width % 2) == 0 && (m_height % 2) == 0) {
+        auto packPlane = [](const char *src, int srcStride, int rowBytes, int rows) -> QByteArray {
+            if (srcStride == rowBytes)
+                return QByteArray(src, qsizetype(rowBytes) * qsizetype(rows));
+            QByteArray dst(qsizetype(rowBytes) * qsizetype(rows), Qt::Uninitialized);
+            char *out = dst.data();
+            for (int r = 0; r < rows; ++r)
+                std::memcpy(out + qsizetype(r) * rowBytes, src + qsizetype(r) * srcStride, size_t(rowBytes));
+            return dst;
+        };
+        const Buffer &b = m_buffers[buf.index];
+        const size_t yBytes = size_t(m_yStride) * size_t(m_height);
+        const size_t uvBytes = size_t(m_uvStride) * size_t(m_height / 2);
+        const char *ySrc = nullptr;
+        const char *uvSrc = nullptr;
+        if (b.planes.size() >= 2 && b.planes[0].length >= yBytes && b.planes[1].length >= uvBytes) {
+            ySrc = static_cast<const char *>(b.planes[0].ptr);
+            uvSrc = static_cast<const char *>(b.planes[1].ptr);
+        } else if (!b.planes.empty() && b.planes[0].length >= yBytes + uvBytes) {
+            ySrc = static_cast<const char *>(b.planes[0].ptr);
+            uvSrc = ySrc + yBytes;
         }
+        if (ySrc && uvSrc) {
+            Nv12Frame nv12;
+            nv12.width = m_width;
+            nv12.height = m_height;
+            nv12.rotation = rotation;
+            nv12.yData = packPlane(ySrc, m_yStride, m_width, m_height);
+            nv12.uvData = packPlane(uvSrc, m_uvStride, m_width, m_height / 2);
+            Q_EMIT liveNv12(nv12);
+        }
+    } else if (!m_converting.exchange(true)) {
+        OwnedYuv liveCopy = captureStillNow ? stillCopy : copyFrame();
         CameraWorker *self = this;
         QThreadPool::globalInstance()->start([self, liveCopy = std::move(liveCopy), rotation, target] {
             const QImage image = target.isValid() ? toUprightImage(liveCopy.view(), rotation, target)

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "core/cameras.h"
+#include "frameitem.h"
 
 #include <QElapsedTimer>
 #include <QImage>
@@ -33,8 +34,9 @@ public:
     explicit CameraWorker(QObject *parent = nullptr);
     ~CameraWorker() override;
 
-    // From any thread: rotation (0/90/180/270) and target pixel size for live preview.
-    void setLiveConfig(int rotation, QSize targetSize = {});
+    // From any thread: rotation (0/90/180/270), target pixel size, and whether
+    // NV12 frames should be emitted raw for GPU texture upload.
+    void setLiveConfig(int rotation, QSize targetSize = {}, bool gpuNv12 = false);
     void setLogFps(bool on) { m_logFps = on; }
 
     // On the worker's thread (queued).
@@ -47,6 +49,7 @@ Q_SIGNALS:
     void failed(int token, const QString &text);
     void stillDone(int token, const QString &path, QSize size, const QString &error);
     void liveImage(const QImage &image);
+    void liveNv12(const omacam::Nv12Frame &frame);
     void fps(double perSecond);
 
 private:
@@ -82,6 +85,7 @@ private:
     QMutex m_lock;
     int m_liveRotation = 0;
     QSize m_liveTarget;
+    bool m_liveGpuNv12 = false;
     std::atomic<bool> m_converting{false};
 
     bool m_stillPending = false, m_stillSwitched = false;
