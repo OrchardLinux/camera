@@ -2,7 +2,8 @@
 // directly to R8 / RG8 RHI textures and converts YUV->RGB with rotation and
 // aspect-fill crop in a fragment shader (zero CPU color conversion). On
 // software-rendered boards (or non-NV12 formats such as YUYV), displays the
-// upright QImage produced by the worker.
+// upright QImage produced by the worker. A GPU that cannot sample R8 / RG8
+// textures, or fails to create them, falls back to that CPU route as well.
 #pragma once
 
 #include <QByteArray>
@@ -10,6 +11,9 @@
 #include <QMetaType>
 #include <QQuickItem>
 #include <QtQml/qqmlregistration.h>
+
+#include <atomic>
+#include <memory>
 
 namespace omacam {
 
@@ -37,6 +41,11 @@ public:
     void setImage(const QImage &image);
     void setNv12Frame(const Nv12Frame &frame);
 
+Q_SIGNALS:
+    // Emitted once, from the render thread, when the GPU route cannot be used:
+    // the worker should send upright QImages instead of NV12 frames.
+    void gpuUnavailable();
+
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
 
@@ -45,6 +54,12 @@ private:
     Nv12Frame m_nv12;
     bool m_hasNv12 = false;
     bool m_dirty = false;
+    // Set by the render thread when the GPU lacks the texture formats or
+    // texture creation fails; shared with the material, which can outlive
+    // a frame of this item.
+    std::shared_ptr<std::atomic<bool>> m_gpuFailed = std::make_shared<std::atomic<bool>>(false);
+    bool m_gpuChecked = false;
+    bool m_gpuReported = false;
 };
 
 } // namespace omacam

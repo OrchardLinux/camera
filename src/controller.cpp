@@ -255,7 +255,7 @@ void Controller::updateRotation()
     }
     const bool moved = turn != m_rotation;
     m_rotation = turn;
-    m_worker->setLiveConfig(turn, m_windowPixels, !m_software);
+    m_worker->setLiveConfig(turn, m_windowPixels, !m_software && m_gpuFrames);
     if (moved)
         Q_EMIT changed();
 }
@@ -268,6 +268,15 @@ void Controller::attach(QObject *frameItem)
         window = item->window();
     m_software = window && window->rendererInterface()
         && window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+    if (auto *item = qobject_cast<FrameItem *>(frameItem)) {
+        connect(item, &FrameItem::gpuUnavailable, this, [this] {
+            if (!m_gpuFrames)
+                return;
+            m_gpuFrames = false;
+            log(QStringLiteral("the GPU can't take the camera's frames, converting them on the CPU"));
+            m_worker->setLiveConfig(m_rotation, m_windowPixels, false);
+        }, Qt::QueuedConnection);
+    }
     if (window) {
         auto measure = [this, window] {
             m_windowPixels = window->size() * window->devicePixelRatio();
@@ -279,7 +288,7 @@ void Controller::attach(QObject *frameItem)
     }
     log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
             .arg(memoryKiB() / 1024));
-    m_worker->setLiveConfig(m_rotation, m_windowPixels, !m_software);
+    m_worker->setLiveConfig(m_rotation, m_windowPixels, !m_software && m_gpuFrames);
     m_attached = true;
     if (!m_demo) {
         const int index = m_current;

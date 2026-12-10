@@ -15,6 +15,7 @@
 #include <rhi/qrhi.h>
 
 #include <cstring>
+#include <utility>
 
 namespace omacam {
 
@@ -37,8 +38,9 @@ QPointF mapUprightToRawUv(double x, double y, int rotation)
 class Nv12Material final : public QSGMaterial
 {
 public:
-    explicit Nv12Material(QQuickWindow *win)
+    Nv12Material(QQuickWindow *win, std::shared_ptr<std::atomic<bool>> failedFlag)
         : window(win)
+        , failed(std::move(failedFlag))
     {
         setFlag(QSGMaterial::NoBatching);
     }
@@ -75,6 +77,7 @@ public:
     }
 
     QPointer<QQuickWindow> window;
+    std::shared_ptr<std::atomic<bool>> failed;
     Nv12Frame frame;
     bool dirty = false;
 
@@ -129,12 +132,14 @@ public:
             mat->uvRhiTex = rhi->newTexture(QRhiTexture::RG8, QSize(sz.width() / 2, sz.height() / 2), 1, {});
             if (!mat->yRhiTex || !mat->uvRhiTex || !mat->yRhiTex->create() || !mat->uvRhiTex->create()) {
                 mat->releaseTextures();
+                mat->failed->store(true);
                 return;
             }
             mat->ySgTex = mat->window->createTextureFromRhiTexture(mat->yRhiTex);
             mat->uvSgTex = mat->window->createTextureFromRhiTexture(mat->uvRhiTex);
             if (!mat->ySgTex || !mat->uvSgTex) {
                 mat->releaseTextures();
+                mat->failed->store(true);
                 return;
             }
             for (QSGTexture *tex : {mat->ySgTex, mat->uvSgTex}) {
@@ -205,9 +210,23 @@ QSGNode *FrameItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         return nullptr;
     }
 
-    const bool useRhi = m_hasNv12 && window()->rendererInterface()
-        && window()->rendererInterface()->graphicsApi() != QSGRendererInterface::Software
-        && window()->rendererInterface()->getResource(window(), QSGRendererInterface::RhiResource) != nullptr;
+    QSGRendererInterface *ri = window()->rendererInterface();
+    QRhi *rhi = ri && ri->graphicsApi() != QSGRendererInterface::Software
+        ? static_cast<QRhi *>(ri->getResource(window(), QSGRendererInterface::RhiResource))
+        : nullptr;
+    // The shader samples Y from an R8 and UV from an RG8 texture. A GPU
+    // without them (OpenGL ES 2 without GL_EXT_texture_rg, for instance)
+    // takes the CPU route instead of showing a blank preview.
+    if (rhi && !m_gpuChecked) {
+        m_gpuChecked = true;
+        if (!rhi->isTextureFormatSupported(QRhiTexture::R8) || !rhi->isTextureFormatSupported(QRhiTexture::RG8))
+            m_gpuFailed->store(true);
+    }
+    if (m_gpuFailed->load() && !m_gpuReported) {
+        m_gpuReported = true;
+        Q_EMIT gpuUnavailable();
+    }
+    const bool useRhi = m_hasNv12 && rhi && !m_gpuFailed->load();
 
     if (useRhi) {
         auto *node = (old && old->type() == QSGNode::GeometryNodeType)
@@ -223,7 +242,7 @@ QSGNode *FrameItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             geom->setDrawingMode(QSGGeometry::DrawTriangleStrip);
             node->setGeometry(geom);
             node->setFlag(QSGNode::OwnsGeometry);
-            mat = new Nv12Material(window());
+            mat = new Nv12Material(window(), m_gpuFailed);
             node->setMaterial(mat);
             node->setFlag(QSGNode::OwnsMaterial);
         } else {

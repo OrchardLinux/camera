@@ -102,6 +102,7 @@ private:
     QTimer m_startTimeout;
 
     bool m_software = false;
+    bool m_gpuFrames = true; // false once FrameItem reports the GPU route unusable
     QPointer<QObject> m_frameItem;
     QSize m_windowPixels;
     bool m_panelPortrait = true;
