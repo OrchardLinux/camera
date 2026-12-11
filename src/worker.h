@@ -1,30 +1,29 @@
-// The camera, on its own thread. Opening, starting, switching and stopping a
-// V4L2 camera are ioctls that can take seconds on an ISP (its firmware powers
-// the sensor up and down), so none of them runs on the window's thread: the
-// Controller asks for them here, queued, and hears back by signals.
+// Direct Linux V4L2 MMAP capture worker on its own thread.
+// Opening, starting, switching and stopping a V4L2 camera are ioctls that can
+// take seconds on an ISP (its firmware powers the sensor up and down), so none
+// of them runs on the window's thread: the Controller asks for them here,
+// queued, and hears back by signals.
 //
-// Frames go straight from this thread to the window's VideoOutput (which
-// takes them from any thread and keeps only the newest), or, where Qt Quick
-// draws on the CPU and a VideoOutput draws nothing, are turned into a small
-// picture on a pool thread, one at a time: a frame that arrives while the
-// last is still being made is dropped, never queued.
+// Frames are dequeued on this thread via QSocketNotifier and immediately
+// re-queued after copying the raw YUV buffer (or skipped when a conversion is
+// already in flight), so the ISP never stalls. Conversion to an upright QImage
+// and JPEG encoding run on QThreadPool.
 #pragma once
 
-#include <QCameraDevice>
-#include <QCameraFormat>
+#include "core/cameras.h"
+#include "frameitem.h"
+
 #include <QElapsedTimer>
 #include <QImage>
 #include <QMutex>
 #include <QObject>
-#include <QPointer>
-#include <QVideoFrame>
-#include <QVideoSink>
+#include <QSize>
+#include <QSocketNotifier>
+#include <QString>
 
 #include <atomic>
 #include <memory>
-
-class QCamera;
-class QMediaCaptureSession;
+#include <vector>
 
 namespace omacam {
 
@@ -35,41 +34,58 @@ public:
     explicit CameraWorker(QObject *parent = nullptr);
     ~CameraWorker() override;
 
-    // From any thread. The VideoOutput's sink, or the software path: then
-    // each frame is drawn turned ROTATION degrees, every STEP-th pixel.
-    void setOutput(QVideoSink *sink);
-    void setSoftware(bool on, int rotation, QSize targetSize = {});
+    // From any thread: rotation (0/90/180/270), target pixel size, and whether
+    // NV12 frames should be emitted raw for GPU texture upload.
+    void setLiveConfig(int rotation, QSize targetSize = {}, bool gpuNv12 = false);
     void setLogFps(bool on) { m_logFps = on; }
 
     // On the worker's thread (queued).
-    void open(int token, const QCameraDevice &device, const QCameraFormat &preview);
+    void open(int token, const QString &devicePath, const Mode &preview);
     void close();
-    void takeStill(int token, const QCameraFormat &still, QSize stillSize, int rotation, const QString &path);
+    void takeStill(int token, const Mode &still, int rotation, const QString &path);
 
 Q_SIGNALS:
     void firstFrame(int token, QSize size);
     void failed(int token, const QString &text);
     void stillDone(int token, const QString &path, QSize size, const QString &error);
     void liveImage(const QImage &image);
+    void liveNv12(const omacam::Nv12Frame &frame);
     void fps(double perSecond);
 
 private:
-    void onFrame(const QVideoFrame &frame);
+    struct MappedPlane {
+        void *ptr = nullptr;
+        size_t length = 0;
+    };
+    struct Buffer {
+        std::vector<MappedPlane> planes;
+    };
+
+    bool startStream(const Mode &mode, QString *error);
+    void stopStream();
+    void onReadable();
     void finishStill(const QString &error);
     void restorePreview();
 
-    std::unique_ptr<QMediaCaptureSession> m_session;
-    std::unique_ptr<QCamera> m_camera;
-    QVideoSink m_sink; // Qt's frames, on this thread
+    int m_fd = -1;
+    bool m_mplane = false;
+    quint32 m_bufType = 0;
+    int m_numPlanes = 1;
+    PixelFormat m_pixelFormat = PixelFormat::NV12;
+    int m_width = 0, m_height = 0;
+    int m_yStride = 0, m_uvStride = 0;
+    std::vector<Buffer> m_buffers;
+    std::unique_ptr<QSocketNotifier> m_notifier;
+
+    QString m_devicePath;
     int m_token = 0;
     bool m_seenFrame = false;
-    QCameraFormat m_preview;
+    Mode m_preview;
 
-    QMutex m_lock; // guards the three below
-    QPointer<QVideoSink> m_output;
-    bool m_software = false;
+    QMutex m_lock;
     int m_liveRotation = 0;
     QSize m_liveTarget;
+    bool m_liveGpuNv12 = false;
     std::atomic<bool> m_converting{false};
 
     bool m_stillPending = false, m_stillSwitched = false;

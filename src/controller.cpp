@@ -5,7 +5,6 @@
 #include "frameitem.h"
 #include "worker.h"
 
-#include <QCameraFormat>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QProcess>
@@ -14,8 +13,6 @@
 #include <QScreen>
 #include <QStandardPaths>
 #include <QThreadPool>
-#include <QVideoFrameFormat>
-#include <QVideoSink>
 
 #include <cstdio>
 
@@ -35,31 +32,9 @@ void log(const QString &text)
     fflush(stderr);
 }
 
-PixelFormat fromQt(QVideoFrameFormat::PixelFormat f)
-{
-    switch (f) {
-    case QVideoFrameFormat::Format_NV12: return PixelFormat::NV12;
-    case QVideoFrameFormat::Format_YUYV: return PixelFormat::YUYV;
-    default: return PixelFormat::Other;
-    }
-}
-
 const char *name(PixelFormat f)
 {
     return f == PixelFormat::NV12 ? "NV12" : f == PixelFormat::YUYV ? "YUYV" : "other";
-}
-
-CameraInfo infoFor(const QCameraDevice &device)
-{
-    CameraInfo info;
-    info.id = QString::fromLocal8Bit(device.id());
-    info.card = device.description();
-    for (const QCameraFormat &f : device.videoFormats()) {
-        const Mode m{fromQt(f.pixelFormat()), f.resolution()};
-        if (!info.modes.contains(m))
-            info.modes.append(m);
-    }
-    return info;
 }
 
 std::optional<QSize> sizeFromEnv(const char *name)
@@ -77,6 +52,7 @@ Controller::Controller(bool demo, QObject *parent)
     : QObject(parent)
     , m_demo(demo)
 {
+    qRegisterMetaType<omacam::Nv12Frame>();
     m_worker = new CameraWorker;
     m_worker->setLogFps(qEnvironmentVariableIntValue("OMACAM_FPS") == 1);
     m_worker->moveToThread(&m_thread);
@@ -93,6 +69,10 @@ Controller::Controller(bool demo, QObject *parent)
     connect(m_worker, &CameraWorker::liveImage, this, [this](const QImage &image) {
         if (auto *item = qobject_cast<FrameItem *>(m_frameItem.data()))
             item->setImage(image);
+    });
+    connect(m_worker, &CameraWorker::liveNv12, this, [this](const Nv12Frame &frame) {
+        if (auto *item = qobject_cast<FrameItem *>(m_frameItem.data()))
+            item->setNv12Frame(frame);
     });
     m_thread.setObjectName(QStringLiteral("camera"));
     m_thread.start();
@@ -128,7 +108,14 @@ Controller::Controller(bool demo, QObject *parent)
         }
         connect(screen, &QScreen::orientationChanged, this, &Controller::updateRotation);
     }
-    connect(&m_devices, &QMediaDevices::videoInputsChanged, this, &Controller::refresh);
+    m_refreshDebounce.setSingleShot(true);
+    m_refreshDebounce.setInterval(300);
+    connect(&m_refreshDebounce, &QTimer::timeout, this, &Controller::refresh);
+    if (!m_demo) {
+        m_devWatcher.addPath(QStringLiteral("/dev"));
+        connect(&m_devWatcher, &QFileSystemWatcher::directoryChanged, &m_refreshDebounce,
+                QOverload<>::of(&QTimer::start));
+    }
     const QString latest = latestPhoto(picturesDirectory());
     if (!latest.isEmpty())
         m_lastPhoto = QUrl::fromLocalFile(latest);
@@ -190,23 +177,9 @@ QSize Controller::previewTargetSize() const
 
 void Controller::refresh()
 {
-    const QList<QCameraDevice> devices = QMediaDevices::videoInputs();
-    QList<CameraInfo> candidates;
-    for (const QCameraDevice &d : devices)
-        candidates.append(infoFor(d));
-    const QList<CameraInfo> usable = usableCameras(candidates);
-    QList<QCameraDevice> qt;
-    for (const CameraInfo &c : usable) {
-        for (const QCameraDevice &d : devices) {
-            if (QString::fromLocal8Bit(d.id()) == c.id) {
-                qt.append(d);
-                break;
-            }
-        }
-    }
+    const QList<CameraInfo> usable = discoverCameras();
     const QString currentId = m_current >= 0 ? m_cameras[m_current].id : QString();
     m_cameras = usable;
-    m_qtCameras = qt;
     m_lenses = pickLenses(m_cameras);
     QStringList names;
     for (const CameraInfo &c : std::as_const(m_cameras))
@@ -235,19 +208,6 @@ void Controller::refresh()
     select(next);
 }
 
-QCameraFormat Controller::qtFormat(int camera, const Mode &mode) const
-{
-    QCameraFormat best;
-    if (camera < 0 || camera >= m_qtCameras.size())
-        return best;
-    for (const QCameraFormat &f : m_qtCameras[camera].videoFormats()) {
-        if (fromQt(f.pixelFormat()) == mode.format && f.resolution() == mode.size
-            && (best.isNull() || f.maxFrameRate() > best.maxFrameRate()))
-            best = f;
-    }
-    return best;
-}
-
 void Controller::select(int index)
 {
     if (index == m_current)
@@ -264,13 +224,13 @@ void Controller::select(int index)
         Q_EMIT changed(); // attach() opens it
         return;
     }
-    QCameraDevice device;
-    QCameraFormat format;
+    QString devicePath;
+    Mode preview;
     if (m_current >= 0) {
         const CameraInfo &info = m_cameras[m_current];
         m_preview = *previewMode(info.modes, previewTargetSize());
-        device = m_qtCameras[m_current];
-        format = qtFormat(m_current, m_preview);
+        devicePath = info.id;
+        preview = m_preview;
         log(QStringLiteral("%1 (%2): %3x%4 %5").arg(info.card, info.id).arg(m_preview.size.width())
                 .arg(m_preview.size.height()).arg(QLatin1String(name(m_preview.format))));
         m_startTimeout.start();
@@ -279,7 +239,7 @@ void Controller::select(int index)
     }
     updateRotation();
     CameraWorker *worker = m_worker;
-    QMetaObject::invokeMethod(worker, [worker, token, device, format] { worker->open(token, device, format); },
+    QMetaObject::invokeMethod(worker, [worker, token, devicePath, preview] { worker->open(token, devicePath, preview); },
                               Qt::QueuedConnection);
     Q_EMIT changed();
 }
@@ -295,20 +255,28 @@ void Controller::updateRotation()
     }
     const bool moved = turn != m_rotation;
     m_rotation = turn;
-    if (m_software)
-        m_worker->setSoftware(true, turn, m_windowPixels);
+    m_worker->setLiveConfig(turn, m_windowPixels, !m_software && m_gpuFrames);
     if (moved)
         Q_EMIT changed();
 }
 
-void Controller::attach(QObject *videoOutput, QObject *frameItem)
+void Controller::attach(QObject *frameItem)
 {
     m_frameItem = frameItem;
     QQuickWindow *window = nullptr;
-    if (auto *item = qobject_cast<QQuickItem *>(videoOutput))
+    if (auto *item = qobject_cast<QQuickItem *>(frameItem))
         window = item->window();
     m_software = window && window->rendererInterface()
         && window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+    if (auto *item = qobject_cast<FrameItem *>(frameItem)) {
+        connect(item, &FrameItem::gpuUnavailable, this, [this] {
+            if (!m_gpuFrames)
+                return;
+            m_gpuFrames = false;
+            log(QStringLiteral("the GPU can't take the camera's frames, converting them on the CPU"));
+            m_worker->setLiveConfig(m_rotation, m_windowPixels, false);
+        }, Qt::QueuedConnection);
+    }
     if (window) {
         auto measure = [this, window] {
             m_windowPixels = window->size() * window->devicePixelRatio();
@@ -320,10 +288,7 @@ void Controller::attach(QObject *videoOutput, QObject *frameItem)
     }
     log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
             .arg(memoryKiB() / 1024));
-    if (m_software)
-        m_worker->setSoftware(true, m_rotation, m_windowPixels);
-    else
-        m_worker->setOutput(videoOutput ? videoOutput->property("videoSink").value<QVideoSink *>() : nullptr);
+    m_worker->setLiveConfig(m_rotation, m_windowPixels, !m_software && m_gpuFrames);
     m_attached = true;
     if (!m_demo) {
         const int index = m_current;
@@ -400,13 +365,12 @@ void Controller::takePhoto()
     // Upright as the picture on the screen is: the sensor's turn and the
     // output's, so a photo taken in landscape is landscape.
     const int turn = m_rotation;
-    const QCameraFormat format = qtFormat(m_current, *still);
-    const QSize size = format.isNull() ? QSize() : still->size;
+    const Mode stillModeVal = *still;
     const QString path = stillPath(picturesDirectory());
     const int token = m_token;
     CameraWorker *worker = m_worker;
     QMetaObject::invokeMethod(
-        worker, [worker, token, format, size, turn, path] { worker->takeStill(token, format, size, turn, path); },
+        worker, [worker, token, stillModeVal, turn, path] { worker->takeStill(token, stillModeVal, turn, path); },
         Qt::QueuedConnection);
 }
 

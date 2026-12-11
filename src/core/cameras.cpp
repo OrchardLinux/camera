@@ -72,6 +72,105 @@ std::optional<NodeInfo> probeNode(const QString &path)
 #endif
 }
 
+QList<CameraInfo> discoverCameras()
+{
+    QList<CameraInfo> candidates;
+#ifdef __linux__
+    const QStringList nodes = QDir(QStringLiteral("/dev")).entryList({QStringLiteral("video*")}, QDir::System, QDir::Name);
+    for (const QString &name : nodes) {
+        const QString path = QStringLiteral("/dev/") + name;
+        const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        v4l2_capability cap = {};
+        if (xioctl(fd, VIDIOC_QUERYCAP, &cap) < 0) {
+            ::close(fd);
+            continue;
+        }
+        const quint32 caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
+        const bool m2m = caps & (V4L2_CAP_VIDEO_M2M | V4L2_CAP_VIDEO_M2M_MPLANE);
+        const bool capture = caps & V4L2_CAP_VIDEO_CAPTURE;
+        const bool mplane = caps & V4L2_CAP_VIDEO_CAPTURE_MPLANE;
+        if (m2m || (!capture && !mplane) || !(caps & V4L2_CAP_STREAMING)) {
+            ::close(fd);
+            continue;
+        }
+        const quint32 bufType = mplane ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE;
+
+        CameraInfo info;
+        info.id = path;
+        info.card = QString::fromLocal8Bit(reinterpret_cast<const char *>(cap.card)).trimmed();
+        auto control = [fd](quint32 id) -> std::optional<int> {
+            v4l2_control c = {};
+            c.id = id;
+            if (xioctl(fd, VIDIOC_G_CTRL, &c) < 0)
+                return std::nullopt;
+            return c.value;
+        };
+        info.orientation = control(V4L2_CID_CAMERA_ORIENTATION);
+        info.sensorRotation = control(V4L2_CID_CAMERA_SENSOR_ROTATION);
+
+        for (quint32 fmtIdx = 0;; ++fmtIdx) {
+            v4l2_fmtdesc desc = {};
+            desc.index = fmtIdx;
+            desc.type = bufType;
+            if (xioctl(fd, VIDIOC_ENUM_FMT, &desc) < 0)
+                break;
+            PixelFormat pf = PixelFormat::Other;
+            if (desc.pixelformat == V4L2_PIX_FMT_NV12 || desc.pixelformat == V4L2_PIX_FMT_NV12M)
+                pf = PixelFormat::NV12;
+            else if (desc.pixelformat == V4L2_PIX_FMT_YUYV)
+                pf = PixelFormat::YUYV;
+            else
+                continue;
+
+            auto addMode = [&](int w, int h) {
+                if (w <= 0 || h <= 0)
+                    return;
+                const Mode m{pf, QSize(w, h)};
+                if (!info.modes.contains(m))
+                    info.modes.append(m);
+            };
+            bool anySize = false;
+            for (quint32 szIdx = 0;; ++szIdx) {
+                v4l2_frmsizeenum sz = {};
+                sz.index = szIdx;
+                sz.pixel_format = desc.pixelformat;
+                if (xioctl(fd, VIDIOC_ENUM_FRAMESIZES, &sz) < 0)
+                    break;
+                anySize = true;
+                if (sz.type == V4L2_FRMSIZE_TYPE_DISCRETE) {
+                    addMode(int(sz.discrete.width), int(sz.discrete.height));
+                } else if (sz.type == V4L2_FRMSIZE_TYPE_STEPWISE || sz.type == V4L2_FRMSIZE_TYPE_CONTINUOUS) {
+                    addMode(int(sz.stepwise.max_width), int(sz.stepwise.max_height));
+                    if (sz.stepwise.min_width <= 1280 && sz.stepwise.max_width >= 1280
+                        && sz.stepwise.min_height <= 720 && sz.stepwise.max_height >= 720)
+                        addMode(1280, 720);
+                    if (sz.stepwise.min_width <= 1920 && sz.stepwise.max_width >= 1920
+                        && sz.stepwise.min_height <= 1080 && sz.stepwise.max_height >= 1080)
+                        addMode(1920, 1080);
+                    break;
+                }
+            }
+            if (!anySize) {
+                v4l2_format cur = {};
+                cur.type = bufType;
+                if (xioctl(fd, VIDIOC_G_FMT, &cur) == 0) {
+                    if (mplane)
+                        addMode(int(cur.fmt.pix_mp.width), int(cur.fmt.pix_mp.height));
+                    else
+                        addMode(int(cur.fmt.pix.width), int(cur.fmt.pix.height));
+                }
+            }
+        }
+        ::close(fd);
+        if (!info.modes.isEmpty())
+            candidates.append(std::move(info));
+    }
+#endif
+    return usableCameras(std::move(candidates), [](const QString &) -> std::optional<NodeInfo> { return std::nullopt; });
+}
+
 QStringList cameraLabels(const QList<CameraInfo> &cameras)
 {
     QStringList labels;

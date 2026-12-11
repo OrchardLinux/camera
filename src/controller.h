@@ -5,8 +5,7 @@
 
 #include "core/cameras.h"
 
-#include <QCameraDevice>
-#include <QMediaDevices>
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QPointer>
 #include <QThread>
@@ -14,7 +13,6 @@
 #include <QUrl>
 
 class QScreen;
-class QVideoSink;
 
 namespace omacam {
 
@@ -54,9 +52,8 @@ public:
     QUrl lastPhoto() const { return m_lastPhoto; }
     bool demo() const { return m_demo; }
 
-    // The window's VideoOutput (the GPU path) and FrameItem (the CPU path).
-    // The camera starts once they are there.
-    Q_INVOKABLE void attach(QObject *videoOutput, QObject *frameItem);
+    // The window's FrameItem. The camera starts once it is attached.
+    Q_INVOKABLE void attach(QObject *frameItem);
     Q_INVOKABLE void switchCamera();
     Q_INVOKABLE void toggleLens();
     Q_INVOKABLE void takePhoto();
@@ -84,15 +81,14 @@ private:
     void onFailed(int token, const QString &text);
     void onStillDone(int token, const QString &path, QSize size, const QString &error);
     void endPhoto();
-    QCameraFormat qtFormat(int camera, const Mode &mode) const;
     QSize previewTargetSize() const;
 
     bool m_demo = false;
     bool m_ready = false;
     bool m_attached = false;
     bool m_demoFront = false, m_demoTele = false;
-    QMediaDevices m_devices;
-    QList<QCameraDevice> m_qtCameras; // parallel to m_cameras
+    QFileSystemWatcher m_devWatcher;
+    QTimer m_refreshDebounce;
     QList<CameraInfo> m_cameras;
     Lenses m_lenses;
     int m_current = -1;
@@ -106,6 +102,7 @@ private:
     QTimer m_startTimeout;
 
     bool m_software = false;
+    bool m_gpuFrames = true; // false once FrameItem reports the GPU route unusable
     QPointer<QObject> m_frameItem;
     QSize m_windowPixels;
     bool m_panelPortrait = true;
