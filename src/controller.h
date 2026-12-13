@@ -6,6 +6,7 @@
 #include "core/cameras.h"
 
 #include <QFileSystemWatcher>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QThread>
@@ -22,6 +23,10 @@ class FrameItem;
 class Controller : public QObject
 {
     Q_OBJECT
+public:
+    enum CaptureMode { PhotoMode = 0, VideoMode = 1, SquareMode = 2 };
+    Q_ENUM(CaptureMode)
+
     Q_PROPERTY(bool ready READ ready NOTIFY changed)          // the cameras have been looked for
     Q_PROPERTY(bool available READ available NOTIFY changed)  // there is one to show
     Q_PROPERTY(bool canSwitch READ canSwitch NOTIFY changed)  // a front and a back camera
@@ -34,6 +39,12 @@ class Controller : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QUrl lastPhoto READ lastPhoto NOTIFY lastPhotoChanged)
     Q_PROPERTY(bool demo READ demo CONSTANT)
+    Q_PROPERTY(CaptureMode captureMode READ captureMode NOTIFY changed)
+    Q_PROPERTY(bool recording READ recording NOTIFY changed)
+    Q_PROPERTY(int recordingSeconds READ recordingSeconds NOTIFY changed)
+    Q_PROPERTY(bool gridEnabled READ gridEnabled WRITE setGridEnabled NOTIFY changed)
+    Q_PROPERTY(int timerSeconds READ timerSeconds NOTIFY changed)
+    Q_PROPERTY(int countdownRemaining READ countdownRemaining NOTIFY changed)
 
 public:
     explicit Controller(bool demo, QObject *parent = nullptr);
@@ -51,6 +62,12 @@ public:
     bool busy() const { return m_busy; }
     QUrl lastPhoto() const { return m_lastPhoto; }
     bool demo() const { return m_demo; }
+    CaptureMode captureMode() const { return m_captureMode; }
+    bool recording() const { return m_recording; }
+    int recordingSeconds() const { return m_recording ? int(m_recordElapsed.elapsed() / 1000) : 0; }
+    bool gridEnabled() const { return m_gridEnabled; }
+    int timerSeconds() const { return m_timerSeconds; }
+    int countdownRemaining() const { return m_countdownRemaining; }
 
     // The window's FrameItem. The camera starts once it is attached.
     Q_INVOKABLE void attach(QObject *frameItem);
@@ -58,6 +75,11 @@ public:
     Q_INVOKABLE void toggleLens();
     Q_INVOKABLE void takePhoto();
     Q_INVOKABLE void openLastPhoto();
+    Q_INVOKABLE void triggerShutter();
+    Q_INVOKABLE void setCaptureMode(int mode);
+    Q_INVOKABLE void cycleTimer();
+    Q_INVOKABLE void setGridEnabled(bool enabled);
+    Q_INVOKABLE void cancelCountdown();
     void setLastPhoto(const QString &path);
     // For scripts (the D-Bus "camera" action): show the camera NAME names
     // (its label, "Rear", or its node); false when there is none.
@@ -80,6 +102,9 @@ private:
     void onFirstFrame(int token, QSize size);
     void onFailed(int token, const QString &text);
     void onStillDone(int token, const QString &path, QSize size, const QString &error);
+    void onRecordingFinished(int token, const QString &path, const QString &error);
+    void startRecording();
+    void stopRecording();
     void endPhoto();
     QSize previewTargetSize() const;
 
@@ -113,6 +138,11 @@ private:
     int m_photoToken = 0;
     QTimer m_photoTimeout;
     QUrl m_lastPhoto;
+    CaptureMode m_captureMode = PhotoMode;
+    bool m_recording = false, m_gridEnabled = false;
+    int m_timerSeconds = 0, m_countdownRemaining = 0, m_recordToken = 0;
+    QTimer m_countdownTimer, m_recordUiTimer;
+    QElapsedTimer m_recordElapsed;
 };
 
 } // namespace omacam

@@ -8,10 +8,13 @@
 #include <QFileInfo>
 #include <QImageWriter>
 #include <QMetaObject>
+#include <QStandardPaths>
+#include <QTimer>
 #include <QThreadPool>
 
 #ifdef __linux__
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -67,18 +70,19 @@ struct OwnedYuv {
     }
 };
 
-QString saveStill(const OwnedYuv &owned, int rotation, const QString &path, QSize *size)
+QString saveStill(const OwnedYuv &owned, int rotation, const QString &path, bool square, QSize *size)
 {
     const QImage image = toUprightImage(owned.view(), rotation, 1);
     if (image.isNull())
         return QStringLiteral("cannot convert the frame");
+    const QImage saved = square ? cropSquare(image) : image;
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return QStringLiteral("cannot make %1").arg(QFileInfo(path).absolutePath());
     QImageWriter writer(path, "jpeg");
     writer.setQuality(92);
-    if (!writer.write(image))
+    if (!writer.write(saved))
         return writer.errorString();
-    *size = image.size();
+    *size = saved.size();
     return {};
 }
 
@@ -104,6 +108,10 @@ void CameraWorker::setLiveConfig(int rotation, QSize targetSize, bool gpuNv12)
 
 void CameraWorker::open(int token, const QString &devicePath, const Mode &preview)
 {
+    if (m_recorder) {
+        Q_EMIT failed(token, QStringLiteral("cannot switch camera while recording"));
+        return;
+    }
     if (m_stillPending)
         finishStill(QStringLiteral("the camera changed"));
     // One camera streams at a time: an ISP serves one at once, so the old one
@@ -305,6 +313,8 @@ void CameraWorker::stopStream()
 
 void CameraWorker::close()
 {
+    if (m_recorder)
+        finishRecording();
     stopStream();
 #ifdef __linux__
     if (m_fd >= 0) {
@@ -314,15 +324,80 @@ void CameraWorker::close()
 #endif
 }
 
-void CameraWorker::takeStill(int token, const Mode &still, int rotation, const QString &path)
+void CameraWorker::startRecording(int token, const QString &path, int rotation, bool withAudio)
 {
-    if (m_fd < 0 || m_stillPending) {
+    if (m_recorder || m_fd < 0 || !m_seenFrame) {
+        Q_EMIT recordingFinished(token, path, QStringLiteral("camera is not ready to record")); return;
+    }
+    const QString exe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (exe.isEmpty()) { Q_EMIT recordingFinished(token, path, QStringLiteral("ffmpeg is unavailable")); return; }
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+        Q_EMIT recordingFinished(token, path, QStringLiteral("cannot create Videos directory")); return;
+    }
+    m_recordToken = token; m_recordPath = path; m_recordAccepting = true;
+    m_recordPacer.invalidate();
+    m_recorder = new QProcess(this);
+    m_recorder->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(m_recorder, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int, QProcess::ExitStatus) {
+                QTimer::singleShot(0, this, [this] {
+                    if (m_recorder && m_recorder->state() != QProcess::Running)
+                        finishRecording();
+                });
+            });
+    m_recorder->start(exe, ffmpegVideoArgs(m_width, m_height, m_pixelFormat, rotation, withAudio, path), QIODevice::ReadWrite);
+    if (!m_recorder->waitForStarted(1000)) {
+        const QString error = m_recorder->errorString(); delete m_recorder; m_recorder = nullptr;
+        m_recordAccepting = false; Q_EMIT recordingFinished(token, path, error);
+    }
+}
+
+void CameraWorker::stopRecording(int token)
+{
+    if (m_recorder && token == m_recordToken) finishRecording();
+}
+
+void CameraWorker::finishRecording(const QString &reason)
+{
+    if (!m_recorder) return;
+    m_recordAccepting = false;
+    QProcess *process = m_recorder;
+    if (process->bytesToWrite() > 0)
+        process->waitForBytesWritten(500);
+    process->closeWriteChannel();
+    bool sentSigInt = false;
+    if (!process->waitForFinished(2500)) {
+#ifdef __linux__
+        if (const qint64 pid = process->processId(); pid > 0) {
+            ::kill(pid_t(pid), SIGINT);
+            sentSigInt = true;
+        }
+#endif
+        if (!process->waitForFinished(3000)) {
+            process->terminate();
+            if (!process->waitForFinished(500)) { process->kill(); process->waitForFinished(500); }
+        }
+    }
+    const int token = m_recordToken; const QString path = m_recordPath;
+    const bool hasFile = QFileInfo::exists(path) && QFileInfo(path).size() > 0;
+    QString error = reason;
+    if (error.isEmpty() && !sentSigInt && (process->exitStatus() != QProcess::NormalExit || process->exitCode() != 0))
+        error = QString::fromLocal8Bit(process->readAllStandardError()).trimmed();
+    if (error.isEmpty() && !hasFile) error = QStringLiteral("ffmpeg produced no video");
+    m_recorder = nullptr; process->deleteLater();
+    Q_EMIT recordingFinished(token, error.isEmpty() ? path : QString(), error);
+}
+
+void CameraWorker::takeStill(int token, const Mode &still, int rotation, const QString &path, bool square)
+{
+    if (m_fd < 0 || m_stillPending || m_recorder) {
         Q_EMIT stillDone(token, {}, {}, QStringLiteral("no camera"));
         return;
     }
     m_stillPending = true;
     m_stillToken = token;
     m_stillRotation = rotation;
+    m_stillSquare = square;
     m_stillPath = path;
     m_stillSize = still.size;
     m_stillSince.invalidate();
@@ -424,6 +499,38 @@ void CameraWorker::onReadable()
     if (captureStillNow)
         stillCopy = copyFrame();
 
+    // At most one frame is handed to QProcess at a time, paced to ~15 fps so
+    // the dual-core A5 keeps UI & touch responsive while encoding.
+    if (m_recorder && m_recordAccepting && m_recorder->state() == QProcess::Running
+        && m_recorder->bytesToWrite() == 0
+        && (!m_recordPacer.isValid() || m_recordPacer.elapsed() >= 66)) {
+        m_recordPacer.restart();
+        const Buffer &b = m_buffers[buf.index];
+        QByteArray packed;
+        if (m_pixelFormat == PixelFormat::YUYV && !b.planes.empty()
+            && b.planes[0].length >= size_t(m_yStride) * size_t(m_height)) {
+            packed.resize(m_width * m_height * 2);
+            for (int row = 0; row < m_height; ++row)
+                std::memcpy(packed.data() + row * m_width * 2,
+                            static_cast<const char *>(b.planes[0].ptr) + row * m_yStride, size_t(m_width * 2));
+        } else if (m_pixelFormat == PixelFormat::NV12) {
+            const size_t yBytes = size_t(m_yStride) * size_t(m_height), uvBytes = size_t(m_uvStride) * size_t(m_height / 2);
+            const char *y = nullptr, *uv = nullptr;
+            if (b.planes.size() >= 2 && b.planes[0].length >= yBytes && b.planes[1].length >= uvBytes) {
+                y = static_cast<const char *>(b.planes[0].ptr); uv = static_cast<const char *>(b.planes[1].ptr);
+            } else if (!b.planes.empty() && b.planes[0].length >= yBytes + uvBytes) {
+                y = static_cast<const char *>(b.planes[0].ptr); uv = y + yBytes;
+            }
+            if (y && uv) {
+                packed.resize(m_width * m_height * 3 / 2); char *out = packed.data();
+                for (int row = 0; row < m_height; ++row) std::memcpy(out + row * m_width, y + row * m_yStride, size_t(m_width));
+                out += m_width * m_height;
+                for (int row = 0; row < m_height / 2; ++row) std::memcpy(out + row * m_width, uv + row * m_uvStride, size_t(m_width));
+            }
+        }
+        if (!packed.isEmpty()) m_recorder->write(packed);
+    }
+
     int rotation = 0;
     QSize target;
     bool gpuNv12 = false;
@@ -483,11 +590,12 @@ void CameraWorker::onReadable()
         m_stillPending = false;
         restorePreview();
         const int token = m_stillToken, rotation = m_stillRotation;
+        const bool square = m_stillSquare;
         const QString path = m_stillPath;
         CameraWorker *self = this;
-        QThreadPool::globalInstance()->start([self, stillCopy = std::move(stillCopy), rotation, path, token] {
+        QThreadPool::globalInstance()->start([self, stillCopy = std::move(stillCopy), rotation, path, square, token] {
             QSize size;
-            const QString error = saveStill(stillCopy, rotation, path, &size);
+            const QString error = saveStill(stillCopy, rotation, path, square, &size);
             Q_EMIT self->stillDone(token, error.isEmpty() ? path : QString(), size, error);
         });
     }

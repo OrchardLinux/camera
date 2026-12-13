@@ -32,6 +32,82 @@ QString latestPhoto(const QString &directory)
     return files.isEmpty() ? QString() : files.first().absoluteFilePath();
 }
 
+QString videoPath(const QString &directory, const QDateTime &when)
+{
+    const QString base = QDir(directory).filePath(when.toString(QStringLiteral("'Video 'yyyy-MM-dd HH.mm.ss")));
+    QString path = base + QLatin1String(".mp4");
+    for (int n = 2; QFileInfo::exists(path); ++n)
+        path = QStringLiteral("%1-%2.mp4").arg(base).arg(n);
+    return path;
+}
+
+QString latestMedia(const QString &pictures, const QString &videos)
+{
+    const QFileInfoList images = QDir(pictures).entryInfoList({QStringLiteral("Photo *.jpg")}, QDir::Files, QDir::Time);
+    const QFileInfoList movies = QDir(videos).entryInfoList({QStringLiteral("Video *.mp4")}, QDir::Files, QDir::Time);
+    if (images.isEmpty()) return movies.isEmpty() ? QString() : movies.first().absoluteFilePath();
+    if (movies.isEmpty()) return images.first().absoluteFilePath();
+    return images.first().lastModified() >= movies.first().lastModified()
+        ? images.first().absoluteFilePath() : movies.first().absoluteFilePath();
+}
+
+QImage cropSquare(const QImage &image)
+{
+    if (image.isNull() || image.width() == image.height()) return image;
+    const int side = qMin(image.width(), image.height());
+    return image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side);
+}
+
+QString ffmpegRotationFilter(int rotation)
+{
+    switch ((rotation % 360 + 360) % 360) {
+    case 0: return {};
+    case 90: return QStringLiteral("transpose=1");
+    case 180: return QStringLiteral("hflip,vflip");
+    case 270: return QStringLiteral("transpose=2");
+    default: return {};
+    }
+}
+
+QStringList ffmpegVideoArgs(int width, int height, PixelFormat format, int rotation,
+                            bool withAudio, const QString &path)
+{
+    QStringList args{QStringLiteral("-loglevel"), QStringLiteral("error"),
+                     QStringLiteral("-probesize"), QStringLiteral("32"),
+                     QStringLiteral("-analyzeduration"), QStringLiteral("0"),
+                     QStringLiteral("-f"), QStringLiteral("rawvideo"), QStringLiteral("-pix_fmt"),
+                     format == PixelFormat::YUYV ? QStringLiteral("yuyv422") : QStringLiteral("nv12"),
+                     QStringLiteral("-video_size"), QStringLiteral("%1x%2").arg(width).arg(height),
+                     QStringLiteral("-use_wallclock_as_timestamps"), QStringLiteral("1"),
+                     QStringLiteral("-i"), QStringLiteral("pipe:0")};
+    if (withAudio) args << QStringLiteral("-f") << QStringLiteral("alsa") << QStringLiteral("-ac")
+                        << QStringLiteral("1") << QStringLiteral("-ar") << QStringLiteral("22050")
+                        << QStringLiteral("-i") << QStringLiteral("default");
+    QStringList filters;
+    const QString turn = ffmpegRotationFilter(rotation);
+    if (!turn.isEmpty()) filters << turn;
+    const bool swapped = rotation % 180 != 0;
+    const int outW = swapped ? height : width, outH = swapped ? width : height;
+    if (qMax(outW, outH) > 640)
+        filters << (outW >= outH ? QStringLiteral("scale=640:-2") : QStringLiteral("scale=-2:640"));
+    if (!filters.isEmpty()) args << QStringLiteral("-vf") << filters.join(QLatin1Char(','));
+    args << QStringLiteral("-c:v") << QStringLiteral("libx264") << QStringLiteral("-preset")
+         << QStringLiteral("ultrafast") << QStringLiteral("-tune") << QStringLiteral("zerolatency")
+         << QStringLiteral("-profile:v") << QStringLiteral("baseline") << QStringLiteral("-level")
+         << QStringLiteral("3.0") << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
+         << QStringLiteral("-threads") << QStringLiteral("1")
+         << QStringLiteral("-b:v") << QStringLiteral("1000k") << QStringLiteral("-maxrate")
+         << QStringLiteral("1400k") << QStringLiteral("-bufsize") << QStringLiteral("1400k")
+         << QStringLiteral("-g") << QStringLiteral("10") << QStringLiteral("-fps_mode")
+         << QStringLiteral("cfr") << QStringLiteral("-r") << QStringLiteral("15");
+    if (withAudio) args << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-b:a")
+                        << QStringLiteral("64k") << QStringLiteral("-ac") << QStringLiteral("1")
+                        << QStringLiteral("-shortest");
+    args << QStringLiteral("-movflags") << QStringLiteral("frag_keyframe+empty_moov+default_base_moof")
+         << QStringLiteral("-y") << path;
+    return args;
+}
+
 namespace {
 inline quint32 rgb(int y, int u, int v)
 {

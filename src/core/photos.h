@@ -2,9 +2,11 @@
 // becomes an upright picture.
 #pragma once
 
+#include "cameras.h"
 #include <QDateTime>
 #include <QImage>
 #include <QString>
+#include <QStringList>
 
 namespace omacam {
 
@@ -17,6 +19,12 @@ QString stillPath(const QString &directory, const QDateTime &when = QDateTime::c
 
 // The newest photo this app saved in DIRECTORY, or an empty string.
 QString latestPhoto(const QString &directory);
+QString videoPath(const QString &directory, const QDateTime &when = QDateTime::currentDateTime());
+QString latestMedia(const QString &pictures, const QString &videos);
+QImage cropSquare(const QImage &image);
+QString ffmpegRotationFilter(int rotation);
+QStringList ffmpegVideoArgs(int width, int height, PixelFormat format, int rotation,
+                            bool withAudio, const QString &path);
 
 // One NV12 (luma plane, then interleaved CbCr at half height) or YUYV frame,
 // with rows STRIDE bytes apart (padding at the end of each row is skipped).

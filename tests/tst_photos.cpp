@@ -2,6 +2,7 @@
 #include "core/photos.h"
 
 #include <QFile>
+#include <QDir>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -41,6 +42,47 @@ private Q_SLOTS:
         touch("Screenshot.png", 1);
         touch("holiday.jpg", 1);
         QCOMPARE(latestPhoto(dir.path()), dir.filePath("Photo 2026-12-02 10.00.00.jpg"));
+    }
+
+    void videosAndLatestMedia()
+    {
+        QTemporaryDir root;
+        const QString pics = root.filePath("Pictures"), vids = root.filePath("Videos");
+        QDir().mkpath(pics); QDir().mkpath(vids);
+        const QDateTime when(QDate(2026, 12, 7), QTime(9, 5, 3));
+        const QString first = videoPath(vids, when);
+        QCOMPARE(first, vids + "/Video 2026-12-07 09.05.03.mp4");
+        QFile f(first); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("x"); f.close();
+        QCOMPARE(videoPath(vids, when), vids + "/Video 2026-12-07 09.05.03-2.mp4");
+        QCOMPARE(latestMedia(pics, vids), first);
+        QFile photo(pics + "/Photo 2026-12-07 09.05.03.jpg"); QVERIFY(photo.open(QIODevice::WriteOnly)); photo.write("x");
+        photo.setFileTime(QDateTime::currentDateTime().addSecs(2), QFileDevice::FileModificationTime);
+        photo.close();
+        QCOMPARE(latestMedia(pics, vids), photo.fileName());
+    }
+
+    void squareCrop()
+    {
+        QImage wide(8, 4, QImage::Format_RGB32); wide.fill(Qt::red);
+        QCOMPARE(cropSquare(wide).size(), QSize(4, 4));
+        QImage square(5, 5, QImage::Format_RGB32); square.fill(Qt::blue);
+        QCOMPARE(cropSquare(square), square);
+        QVERIFY(cropSquare(QImage()).isNull());
+    }
+
+    void ffmpegArguments()
+    {
+        QCOMPARE(ffmpegRotationFilter(0), QString());
+        QCOMPARE(ffmpegRotationFilter(90), QStringLiteral("transpose=1"));
+        QCOMPARE(ffmpegRotationFilter(180), QStringLiteral("hflip,vflip"));
+        QCOMPARE(ffmpegRotationFilter(270), QStringLiteral("transpose=2"));
+        const QStringList args = ffmpegVideoArgs(1280, 720, PixelFormat::NV12, 90, true, "/tmp/out.mp4");
+        QVERIFY(args.contains(QStringLiteral("pipe:0")));
+        QVERIFY(args.contains(QStringLiteral("default")));
+        QVERIFY(args.contains(QStringLiteral("nv12")));
+        QVERIFY(args.contains(QStringLiteral("transpose=1,scale=-2:640")));
+        QVERIFY(args.contains(QStringLiteral("libx264")));
+        QVERIFY(args.contains(QStringLiteral("/tmp/out.mp4")));
     }
 };
 
