@@ -294,7 +294,7 @@ Window {
     // A failure, briefly.
     Rectangle {
         id: toast
-        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 16 }
+        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: controller.available ? 60 : 16 }
         width: Math.min(toastText.implicitWidth + 28, window.width - 32)
         height: toastText.implicitHeight + 16
         radius: height / 2
