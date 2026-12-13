@@ -251,7 +251,7 @@ void Controller::updateRotation()
         const QSize frame = m_frameSize.isValid() ? m_frameSize : m_preview.size;
         const int device = deviceRotation(m_cameras[m_current], frame, m_panelPortrait);
         const int output = m_screen ? outputTransform(m_screen->orientation(), m_panelPortrait) : 0;
-        turn = windowRotation(device, output);
+        turn = windowRotation(device, output, m_cameras[m_current].front());
     }
     const bool moved = turn != m_rotation;
     m_rotation = turn;
