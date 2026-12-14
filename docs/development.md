@@ -73,8 +73,8 @@ user-pointer buffers), so there is no zero-copy path through Qt here.
 
 # Building and testing
 
-Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`, `qt6-multimedia` with
-`qt6-multimedia-ffmpeg`) and CMake.
+Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`, `qt6-shadertools`) and
+CMake; recording video runs `ffmpeg`.
 
     cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build build

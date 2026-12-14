@@ -5,7 +5,9 @@ screen, and a shutter that saves a full-size photo to Pictures. Under the
 picture, a dark see-through strip holds the last photo (a tap opens it in
 the image viewer), the shutter and the switch between the front and back
 cameras; a round 1×/2× button above the shutter picks the telephoto where
-the device has one. No text, no settings, no video.
+the device has one. Photo, Square and Video modes; a grid and a 3 s or 10 s
+self-timer. Videos go to Videos, named `Video YYYY-MM-DD HH.MM.SS.mp4`,
+recorded with ffmpeg.
 
 It works with any V4L2 camera Qt Multimedia can stream in NV12 or YUYV, an
 Apple ISP's or a USB webcam's, and finds them by what each node reports, not
@@ -13,7 +15,7 @@ by the board: the picture is turned by the node's sensor rotation, a front
 camera's preview is mirrored, and photos are upright and not mirrored, named
 `Photo YYYY-MM-DD HH.MM.SS.jpg`. A device without a camera says so.
 
-Qt 6 (Qt Quick, Qt Multimedia with its FFmpeg backend), no GTK and no
+Qt 6 (Qt Quick, direct V4L2) and ffmpeg for video, no GTK and no
 desktop-environment libraries. The command is `omacam`; the launcher entry
 is Camera (`org.orchardlinux.camera`).
 
@@ -43,8 +45,6 @@ behaviour and its camera discovery.
 (iPhone 6s Plus, iPad Air). CI builds the package for aarch64 and armv7h,
 runs the unit tests, starts it headless and, with the kernel's virtual
 cameras, streams them, switches between them and takes photos.
-
-**Not yet:** video recording (asked for; not in the design yet).
 
 - How it works and how to build it: [docs/development.md](docs/development.md)
 

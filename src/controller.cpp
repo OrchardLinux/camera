@@ -6,6 +6,7 @@
 #include "worker.h"
 
 #include <QFileInfo>
+#include <QDir>
 #include <QGuiApplication>
 #include <QProcess>
 #include <QQuickItem>
@@ -62,6 +63,7 @@ Controller::Controller(bool demo, QObject *parent)
     connect(m_worker, &CameraWorker::firstFrame, this, &Controller::onFirstFrame);
     connect(m_worker, &CameraWorker::failed, this, &Controller::onFailed);
     connect(m_worker, &CameraWorker::stillDone, this, &Controller::onStillDone);
+    connect(m_worker, &CameraWorker::recordingFinished, this, &Controller::onRecordingFinished);
     connect(m_worker, &CameraWorker::fps, this, [this](double perSecond) {
         log(QStringLiteral("%1: %2 fps").arg(m_current >= 0 ? cameraNames().value(m_current) : QString())
                 .arg(perSecond, 0, 'f', 1));
@@ -95,6 +97,16 @@ Controller::Controller(bool demo, QObject *parent)
         Q_EMIT photoFailed(QStringLiteral("no answer from the camera"));
         endPhoto();
     });
+    m_countdownTimer.setInterval(1000);
+    connect(&m_countdownTimer, &QTimer::timeout, this, [this] {
+        if (--m_countdownRemaining <= 0) {
+            m_countdownRemaining = 0; m_countdownTimer.stop();
+            takePhoto();
+        }
+        Q_EMIT changed();
+    });
+    m_recordUiTimer.setInterval(1000);
+    connect(&m_recordUiTimer, &QTimer::timeout, this, &Controller::changed);
 
     m_panelPortrait = panelPortrait().value_or(true);
     if (QScreen *screen = QGuiApplication::primaryScreen()) {
@@ -116,7 +128,9 @@ Controller::Controller(bool demo, QObject *parent)
         connect(&m_devWatcher, &QFileSystemWatcher::directoryChanged, &m_refreshDebounce,
                 QOverload<>::of(&QTimer::start));
     }
-    const QString latest = latestPhoto(picturesDirectory());
+    QString videos = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (videos.isEmpty()) videos = QDir::homePath() + QLatin1String("/Videos");
+    const QString latest = latestMedia(picturesDirectory(), videos);
     if (!latest.isEmpty())
         m_lastPhoto = QUrl::fromLocalFile(latest);
     if (!m_demo)
@@ -210,6 +224,7 @@ void Controller::refresh()
 
 void Controller::select(int index)
 {
+    if (m_recording || m_countdownRemaining > 0) return;
     if (index == m_current)
         return;
     if (m_busy) {
@@ -324,7 +339,7 @@ void Controller::switchCamera()
         Q_EMIT changed();
         return;
     }
-    if (!canSwitch() || m_busy)
+    if (!canSwitch() || m_busy || m_recording || m_countdownRemaining > 0)
         return;
     select(front() ? m_lenses.back : m_lenses.front);
 }
@@ -353,7 +368,7 @@ void Controller::toggleLens()
 
 void Controller::takePhoto()
 {
-    if (m_busy || m_current < 0 || !m_started)
+    if (m_busy || m_recording || m_countdownRemaining > 0 || m_current < 0 || !m_started)
         return;
     const auto still = stillMode(m_cameras[m_current].modes, m_preview.format);
     if (!still)
@@ -370,8 +385,69 @@ void Controller::takePhoto()
     const int token = m_token;
     CameraWorker *worker = m_worker;
     QMetaObject::invokeMethod(
-        worker, [worker, token, stillModeVal, turn, path] { worker->takeStill(token, stillModeVal, turn, path); },
+        worker, [worker, token, stillModeVal, turn, path, square = (m_captureMode == SquareMode)] { worker->takeStill(token, stillModeVal, turn, path, square); },
         Qt::QueuedConnection);
+}
+
+void Controller::setCaptureMode(int mode)
+{
+    if (m_recording || m_countdownRemaining > 0 || mode < PhotoMode || mode > SquareMode) return;
+    m_captureMode = CaptureMode(mode); Q_EMIT changed();
+}
+
+void Controller::setGridEnabled(bool enabled)
+{
+    if (m_gridEnabled == enabled) return;
+    m_gridEnabled = enabled; Q_EMIT changed();
+}
+
+void Controller::cycleTimer()
+{
+    if (m_recording || m_captureMode == VideoMode || m_countdownRemaining > 0) return;
+    m_timerSeconds = m_timerSeconds == 0 ? 3 : m_timerSeconds == 3 ? 10 : 0; Q_EMIT changed();
+}
+
+void Controller::cancelCountdown()
+{
+    if (m_countdownRemaining <= 0) return;
+    m_countdownTimer.stop(); m_countdownRemaining = 0; Q_EMIT changed();
+}
+
+void Controller::triggerShutter()
+{
+    if (m_captureMode == VideoMode) { if (m_recording) stopRecording(); else startRecording(); return; }
+    if (m_countdownRemaining > 0) { cancelCountdown(); return; }
+    if (m_timerSeconds > 0) { m_countdownRemaining = m_timerSeconds; m_countdownTimer.start(); Q_EMIT changed(); return; }
+    takePhoto();
+}
+
+void Controller::startRecording()
+{
+    if (m_recording || m_busy || m_current < 0 || !m_started) return;
+    QString directory = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (directory.isEmpty()) directory = QDir::homePath() + QLatin1String("/Videos");
+    const QString path = videoPath(directory);
+    const int token = m_token, turn = m_rotation;
+    CameraWorker *worker = m_worker;
+    QMetaObject::invokeMethod(worker, [worker, token, path, turn] { worker->startRecording(token, path, turn, true); }, Qt::QueuedConnection);
+    m_recordToken = token; m_recording = true; m_recordElapsed.start(); m_recordUiTimer.start(); Q_EMIT changed();
+    Q_EMIT toast(QStringLiteral("Recording started"));
+}
+
+void Controller::stopRecording()
+{
+    if (!m_recording) return;
+    CameraWorker *worker = m_worker; const int token = m_recordToken;
+    QMetaObject::invokeMethod(worker, [worker, token] { worker->stopRecording(token); }, Qt::QueuedConnection);
+}
+
+void Controller::onRecordingFinished(int token, const QString &path, const QString &error)
+{
+    if (token != m_recordToken) return;
+    m_recording = false; m_recordUiTimer.stop(); Q_EMIT changed();
+    if (error.isEmpty() && !path.isEmpty()) {
+        setLastPhoto(path); Q_EMIT toast(QStringLiteral("Saved video"));
+    } else Q_EMIT toast(error.isEmpty() ? QStringLiteral("Couldn't save video") : error);
 }
 
 void Controller::onStillDone(int token, const QString &path, QSize size, const QString &error)

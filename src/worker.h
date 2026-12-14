@@ -18,6 +18,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QSize>
+#include <QProcess>
 #include <QSocketNotifier>
 #include <QString>
 
@@ -42,7 +43,9 @@ public:
     // On the worker's thread (queued).
     void open(int token, const QString &devicePath, const Mode &preview);
     void close();
-    void takeStill(int token, const Mode &still, int rotation, const QString &path);
+    void takeStill(int token, const Mode &still, int rotation, const QString &path, bool square = false);
+    void startRecording(int token, const QString &path, int rotation, bool withAudio = true);
+    void stopRecording(int token);
 
 Q_SIGNALS:
     void firstFrame(int token, QSize size);
@@ -51,6 +54,7 @@ Q_SIGNALS:
     void liveImage(const QImage &image);
     void liveNv12(const omacam::Nv12Frame &frame);
     void fps(double perSecond);
+    void recordingFinished(int token, const QString &path, const QString &error);
 
 private:
     struct MappedPlane {
@@ -66,6 +70,7 @@ private:
     void onReadable();
     void finishStill(const QString &error);
     void restorePreview();
+    void finishRecording(const QString &reason = {});
 
     int m_fd = -1;
     bool m_mplane = false;
@@ -88,7 +93,7 @@ private:
     bool m_liveGpuNv12 = false;
     std::atomic<bool> m_converting{false};
 
-    bool m_stillPending = false, m_stillSwitched = false;
+    bool m_stillPending = false, m_stillSwitched = false, m_stillSquare = false;
     int m_stillToken = 0, m_stillRotation = 0;
     QSize m_stillSize;
     QString m_stillPath;
@@ -97,6 +102,11 @@ private:
     bool m_logFps = false;
     int m_frames = 0;
     QElapsedTimer m_fpsSince;
+    QProcess *m_recorder = nullptr;
+    int m_recordToken = 0;
+    QString m_recordPath;
+    bool m_recordAccepting = false;
+    QElapsedTimer m_recordPacer;
 };
 
 } // namespace omacam

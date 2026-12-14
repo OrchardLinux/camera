@@ -18,7 +18,7 @@ Window {
 
     // The strip's own height, and the home indicator's strip below it on
     // phones with rounded screens (taller than 2:1, as the iPhone XR).
-    readonly property int stripHeight: 120
+    readonly property int stripHeight: 154
     readonly property int homeInset: height / Math.max(1, width) > 2 ? 20 : 0
     readonly property color scrim: "#8c000000"
 
@@ -30,6 +30,85 @@ Window {
             origin.x: frame.width / 2
             xScale: controller.mirrored ? -1 : 1
         }
+    }
+
+    // Rule of thirds guides, kept deliberately subtle.
+    Item {
+        anchors.fill: parent
+        visible: controller.available && controller.gridEnabled
+        Repeater {
+            model: 2
+            Rectangle { x: parent.width * (index + 1) / 3; width: 1; height: parent.height; color: "#55ffffff" }
+        }
+        Repeater {
+            model: 2
+            Rectangle { y: parent.height * (index + 1) / 3; width: parent.width; height: 1; color: "#55ffffff" }
+        }
+    }
+
+    // Darken the parts excluded by the centered Square capture crop.
+    Item {
+        anchors.fill: parent
+        visible: controller.available && controller.captureMode === 2
+        Rectangle {
+            visible: window.width > window.height
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            width: (window.width - window.height) / 2; color: "#66000000"
+        }
+        Rectangle {
+            visible: window.height > window.width
+            anchors { left: parent.left; right: parent.right; top: parent.top }
+            height: (window.height - window.width) / 2; color: "#66000000"
+        }
+        Rectangle {
+            visible: window.width > window.height
+            anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+            width: (window.width - window.height) / 2; color: "#66000000"
+        }
+        Rectangle {
+            visible: window.height > window.width
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: (window.height - window.width) / 2; color: "#66000000"
+        }
+    }
+
+    Rectangle {
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: 48; color: window.scrim; visible: controller.available
+        Row {
+            anchors { left: parent.left; leftMargin: 20; verticalCenter: parent.verticalCenter }
+            spacing: 12
+            Rectangle {
+                width: 42; height: 34; radius: 17; color: gridMouse.pressed ? "#44ffffff" : "transparent"
+                Item {
+                    anchors.centerIn: parent; width: 18; height: 18
+                    Rectangle { x: 5; width: 1.5; height: 18; color: controller.gridEnabled ? "#ffd60a" : "white" }
+                    Rectangle { x: 11.5; width: 1.5; height: 18; color: controller.gridEnabled ? "#ffd60a" : "white" }
+                    Rectangle { y: 5; width: 18; height: 1.5; color: controller.gridEnabled ? "#ffd60a" : "white" }
+                    Rectangle { y: 11.5; width: 18; height: 1.5; color: controller.gridEnabled ? "#ffd60a" : "white" }
+                }
+                MouseArea { id: gridMouse; anchors.fill: parent; onClicked: controller.setGridEnabled(!controller.gridEnabled) }
+            }
+            Rectangle {
+                visible: controller.captureMode !== 1
+                width: 58; height: 32; radius: 16; color: timerMouse.pressed ? "#44ffffff" : "transparent"
+                Text { anchors.centerIn: parent; text: controller.timerSeconds === 0 ? "Off" : controller.timerSeconds + "s"; color: "white"; font.family: Theme.font; font.pixelSize: 13 }
+                MouseArea { id: timerMouse; anchors.fill: parent; onClicked: controller.cycleTimer() }
+            }
+        }
+        Rectangle {
+            visible: controller.recording; anchors.centerIn: parent
+            width: elapsed.implicitWidth + 26; height: 30; radius: 15; color: "#66000000"
+            Row { anchors.centerIn: parent; spacing: 8
+                Rectangle { width: 8; height: 8; radius: 4; color: "#e53935"; anchors.verticalCenter: parent.verticalCenter }
+                Text { id: elapsed; text: ("0" + Math.floor(controller.recordingSeconds / 60)).slice(-2) + ":" + ("0" + controller.recordingSeconds % 60).slice(-2); color: "white"; font.family: "monospace"; font.pixelSize: 15 }
+            }
+        }
+    }
+
+    Text {
+        anchors.centerIn: parent; visible: controller.countdownRemaining > 0
+        text: controller.countdownRemaining; color: "#ddffffff"; font.family: Theme.font; font.pixelSize: 72; font.weight: Font.Light
     }
 
     Component.onCompleted: controller.attach(frame)
@@ -67,11 +146,26 @@ Window {
             anchors { left: parent.left; right: parent.right; top: parent.top }
             height: window.stripHeight
 
+            Row {
+                anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 10 }
+                spacing: 24
+                Repeater {
+                    model: [{label: "PHOTO", mode: 0}, {label: "VIDEO", mode: 1}, {label: "SQUARE", mode: 2}]
+                    Text {
+                        required property var modelData
+                        text: modelData.label; color: controller.captureMode === modelData.mode ? "#ffd60a" : "#ccffffff"
+                        font.family: Theme.font; font.pixelSize: 13; font.bold: controller.captureMode === modelData.mode
+                        MouseArea { anchors.fill: parent; anchors.margins: -8; enabled: !controller.recording && controller.countdownRemaining === 0; onClicked: controller.setCaptureMode(parent.modelData.mode) }
+                    }
+                }
+            }
+
             // The last photo; a tap opens it in the image viewer.
             Rectangle {
                 id: thumbnail
                 x: 32
                 anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 16
                 width: 48
                 height: 48
                 color: "transparent"
@@ -105,7 +199,9 @@ Window {
 
             Item {
                 id: shutter
-                anchors.centerIn: parent
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 16
                 width: 72
                 height: 72
                 opacity: controller.busy ? 0.6 : 1
@@ -118,24 +214,29 @@ Window {
                 }
                 Rectangle {
                     anchors.centerIn: parent
-                    width: 58
-                    height: 58
-                    radius: width / 2
-                    color: "white"
+                    color: controller.captureMode === 1 ? "#e53935" : "white"
+                    width: controller.recording ? 28 : 58
+                    height: controller.recording ? 28 : 58
+                    radius: controller.recording ? 8 : width / 2
                     scale: shutterArea.pressed ? 0.88 : 1
                     Behavior on scale { NumberAnimation { duration: 80 } }
+                    Behavior on width { NumberAnimation { duration: 140 } }
+                    Behavior on height { NumberAnimation { duration: 140 } }
+                    Behavior on radius { NumberAnimation { duration: 140 } }
+                    Behavior on color { ColorAnimation { duration: 140 } }
                 }
                 MouseArea {
                     id: shutterArea
                     anchors.fill: parent
-                    onClicked: controller.takePhoto()
+                    enabled: !controller.busy
+                    onClicked: controller.triggerShutter()
                 }
             }
 
             Rectangle {
                 id: switchButton
-                visible: controller.canSwitch
-                anchors { right: parent.right; rightMargin: 32; verticalCenter: parent.verticalCenter }
+                visible: controller.canSwitch && !controller.recording
+                anchors { right: parent.right; rightMargin: 32; verticalCenter: parent.verticalCenter; verticalCenterOffset: 16 }
                 width: 48
                 height: 48
                 radius: width / 2
@@ -193,7 +294,7 @@ Window {
     // A failure, briefly.
     Rectangle {
         id: toast
-        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 16 }
+        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: controller.available ? 60 : 16 }
         width: Math.min(toastText.implicitWidth + 28, window.width - 32)
         height: toastText.implicitHeight + 16
         radius: height / 2
