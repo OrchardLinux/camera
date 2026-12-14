@@ -485,11 +485,20 @@ void Controller::openLastPhoto()
         return;
     // Only where an image viewer is the default for JPEG; asked without
     // waiting for the answer.
+    const QString xdgMime = QStandardPaths::findExecutable(QStringLiteral("xdg-mime"));
     const QString xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
-    if (xdgOpen.isEmpty())
+    if (xdgMime.isEmpty() || xdgOpen.isEmpty())
         return;
+    auto *query = new QProcess(this);
     const QString file = m_lastPhoto.toLocalFile();
-    QProcess::startDetached(xdgOpen, {file});
+    connect(query, &QProcess::finished, this, [query, xdgOpen, file] {
+        if (!query->readAllStandardOutput().trimmed().isEmpty())
+            QProcess::startDetached(xdgOpen, {file});
+        query->deleteLater();
+    });
+    connect(query, &QProcess::errorOccurred, query, &QObject::deleteLater);
+    QTimer::singleShot(3000, query, [query] { query->kill(); });
+    query->start(xdgMime, {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("image/jpeg")});
 }
 
 } // namespace omacam
