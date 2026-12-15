@@ -25,9 +25,14 @@ struct CameraInfo;
 int outputTransform(Qt::ScreenOrientation orientation, bool panelPortrait);
 
 // The clockwise turn of the picture in the window.
-inline int windowRotation(int deviceRotation, int outputTransform)
+// When the device rotates, a front-facing camera (looking toward the user)
+// turns in the opposite sense relative to the viewer compared to a rear-facing
+// camera, so the output transform is subtracted for front cameras and added
+// for rear cameras.
+inline int windowRotation(int deviceRotation, int outputTransform, bool front = false)
 {
-    return (((deviceRotation + outputTransform) % 360) + 360) % 360;
+    const int delta = front ? -outputTransform : outputTransform;
+    return (((deviceRotation + delta) % 360) + 360) % 360;
 }
 
 // The clockwise turn that puts a camera's picture upright on the device held

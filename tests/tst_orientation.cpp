@@ -52,6 +52,34 @@ private Q_SLOTS:
         QCOMPARE(windowRotation(90, 270), 0);
         QCOMPARE(windowRotation(90, 180), 270);
         QCOMPARE(windowRotation(0, 0), 0);
+
+        // Landscape tablet rear camera (deviceRotation 0 and 180) across all 4 turns.
+        QCOMPARE(windowRotation(0, 0, false), 0);
+        QCOMPARE(windowRotation(0, 90, false), 90);
+        QCOMPARE(windowRotation(0, 180, false), 180);
+        QCOMPARE(windowRotation(0, 270, false), 270);
+        QCOMPARE(windowRotation(180, 0, false), 180);
+        QCOMPARE(windowRotation(180, 90, false), 270);
+        QCOMPARE(windowRotation(180, 180, false), 0);
+        QCOMPARE(windowRotation(180, 270, false), 90);
+
+        // Front camera subtracts the output transform: 0 and 180 coincide with
+        // rear, while 90 and 270 differ by 180 degrees to stay upright.
+        QCOMPARE(windowRotation(0, 0, true), 0);
+        QCOMPARE(windowRotation(0, 90, true), 270);
+        QCOMPARE(windowRotation(0, 180, true), 180);
+        QCOMPARE(windowRotation(0, 270, true), 90);
+
+        QCOMPARE(windowRotation(180, 0, true), 180);
+        QCOMPARE(windowRotation(180, 90, true), 90);
+        QCOMPARE(windowRotation(180, 180, true), 0);
+        QCOMPARE(windowRotation(180, 270, true), 270);
+
+        // Portrait panel front camera (deviceRotation 90) across all 4 turns.
+        QCOMPARE(windowRotation(90, 0, true), 90);
+        QCOMPARE(windowRotation(90, 90, true), 0);
+        QCOMPARE(windowRotation(90, 180, true), 270);
+        QCOMPARE(windowRotation(90, 270, true), 180);
     }
 
     void deviceTurn()
