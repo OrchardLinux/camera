@@ -23,8 +23,10 @@ QString videoPath(const QString &directory, const QDateTime &when = QDateTime::c
 QString latestMedia(const QString &pictures, const QString &videos);
 QImage cropSquare(const QImage &image);
 QString ffmpegRotationFilter(int rotation);
+enum class RecordingAudio { Silent, Alsa, Pulse };
+RecordingAudio recordingAudio(const QString &soundDirectory, const QString &runtimeDirectory);
 QStringList ffmpegVideoArgs(int width, int height, PixelFormat format, int rotation,
-                            bool withAudio, const QString &path);
+                            RecordingAudio audio, const QString &path);
 
 // One NV12 (luma plane, then interleaved CbCr at half height) or YUYV frame,
 // with rows STRIDE bytes apart (padding at the end of each row is skipped).
