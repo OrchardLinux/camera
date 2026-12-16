@@ -70,15 +70,46 @@ private Q_SLOTS:
         QVERIFY(cropSquare(QImage()).isNull());
     }
 
+    void silentRecording()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(recordingAudio(dir.filePath("missing"), dir.path()), RecordingAudio::Silent);
+        for (const auto &name : {"timer", "controlC0", "pcmC0D0p"}) {
+            QVERIFY(QFile(dir.filePath(QLatin1String(name))).open(QIODevice::WriteOnly));
+            QCOMPARE(recordingAudio(dir.path(), dir.path()), RecordingAudio::Silent);
+        }
+        QVERIFY(QFile(dir.filePath("pcmC12D3c")).open(QIODevice::WriteOnly));
+        QCOMPARE(recordingAudio(dir.path(), QString()), RecordingAudio::Alsa);
+        QCOMPARE(recordingAudio(dir.path(), dir.path()), RecordingAudio::Alsa);
+        QVERIFY(QDir(dir.path()).mkdir("pulse"));
+        QVERIFY(QFile(dir.filePath("pulse/native")).open(QIODevice::WriteOnly));
+        QCOMPARE(recordingAudio(dir.path(), dir.path()), RecordingAudio::Pulse);
+        QVERIFY(QFile::remove(dir.filePath("pcmC12D3c")));
+        QCOMPARE(recordingAudio(dir.path(), dir.path()), RecordingAudio::Silent);
+        const auto args = ffmpegVideoArgs(1280, 720, PixelFormat::NV12, 90, RecordingAudio::Silent, "/tmp/silent.mp4");
+        QCOMPARE(args.count(QStringLiteral("-i")), 1);
+        QVERIFY(args.contains(QStringLiteral("pipe:0")));
+        QVERIFY(args.contains(QStringLiteral("libx264")));
+        for (const auto &arg : {"alsa", "pulse", "default", "-shortest", "-c:a", "-b:a", "-ac", "-ar", "aac"})
+            QVERIFY(!args.contains(QLatin1String(arg)));
+    }
+
     void ffmpegArguments()
     {
         QCOMPARE(ffmpegRotationFilter(0), QString());
         QCOMPARE(ffmpegRotationFilter(90), QStringLiteral("transpose=1"));
         QCOMPARE(ffmpegRotationFilter(180), QStringLiteral("hflip,vflip"));
         QCOMPARE(ffmpegRotationFilter(270), QStringLiteral("transpose=2"));
-        const QStringList args = ffmpegVideoArgs(1280, 720, PixelFormat::NV12, 90, true, "/tmp/out.mp4");
+        const QStringList args = ffmpegVideoArgs(1280, 720, PixelFormat::NV12, 90, RecordingAudio::Alsa, "/tmp/out.mp4");
         QVERIFY(args.contains(QStringLiteral("pipe:0")));
         QVERIFY(args.contains(QStringLiteral("default")));
+        QVERIFY(args.contains(QStringLiteral("alsa")));
+        const auto pulse = ffmpegVideoArgs(1280, 720, PixelFormat::NV12, 90, RecordingAudio::Pulse, "/tmp/out.mp4");
+        QCOMPARE(pulse.mid(pulse.indexOf("pulse") - 1, 8),
+                 QStringList({"-f", "pulse", "-ac", "1", "-ar", "48000", "-i", "default"}));
+        QVERIFY(pulse.contains(QStringLiteral("aac")));
+        QVERIFY(pulse.contains(QStringLiteral("-shortest")));
         QVERIFY(args.contains(QStringLiteral("nv12")));
         QVERIFY(args.contains(QStringLiteral("transpose=1,scale=-2:640")));
         QVERIFY(args.contains(QStringLiteral("libx264")));
