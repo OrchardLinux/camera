@@ -63,8 +63,15 @@ public:
 
     QSGMaterialShader *createShader(QSGRendererInterface::RenderMode) const override;
 
+    // createTextureFromRhiTexture() hands the QRhiTexture to the QSGTexture,
+    // which deletes it with itself. Delete a QRhiTexture here only while no
+    // QSGTexture has taken it (a failed create() or createTexture...()).
     void releaseTextures()
     {
+        if (ySgTex)
+            yRhiTex = nullptr;
+        if (uvSgTex)
+            uvRhiTex = nullptr;
         delete ySgTex;
         delete uvSgTex;
         delete yRhiTex;
