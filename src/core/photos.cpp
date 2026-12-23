@@ -69,8 +69,25 @@ QString ffmpegRotationFilter(int rotation)
     }
 }
 
+RecordingAudio recordingAudio(const QString &soundDirectory, const QString &runtimeDirectory)
+{
+    // ALSA exposes playback and capture separately. A timer alone is common
+    // on boards whose cameras work before the audio drivers are available.
+    const QDir devices(soundDirectory);
+    if (devices.entryList({QStringLiteral("pcmC*D*c")},
+                          QDir::Files | QDir::System | QDir::Readable).isEmpty())
+        return RecordingAudio::Silent;
+
+    // On Omarchy A, PipeWire exposes the selected input through PulseAudio.
+    // ALSA default can point to PCM 0 (playback only) instead of the mic.
+    if (!runtimeDirectory.isEmpty() &&
+        QFileInfo::exists(QDir(runtimeDirectory).filePath(QStringLiteral("pulse/native"))))
+        return RecordingAudio::Pulse;
+    return RecordingAudio::Alsa;
+}
+
 QStringList ffmpegVideoArgs(int width, int height, PixelFormat format, int rotation,
-                            bool withAudio, const QString &path)
+                            RecordingAudio audio, const QString &path)
 {
     QStringList args{QStringLiteral("-loglevel"), QStringLiteral("error"),
                      QStringLiteral("-probesize"), QStringLiteral("32"),
@@ -80,9 +97,14 @@ QStringList ffmpegVideoArgs(int width, int height, PixelFormat format, int rotat
                      QStringLiteral("-video_size"), QStringLiteral("%1x%2").arg(width).arg(height),
                      QStringLiteral("-use_wallclock_as_timestamps"), QStringLiteral("1"),
                      QStringLiteral("-i"), QStringLiteral("pipe:0")};
-    if (withAudio) args << QStringLiteral("-f") << QStringLiteral("alsa") << QStringLiteral("-ac")
-                        << QStringLiteral("1") << QStringLiteral("-ar") << QStringLiteral("22050")
-                        << QStringLiteral("-i") << QStringLiteral("default");
+    const bool withAudio = audio != RecordingAudio::Silent;
+    if (withAudio) {
+        const bool pulse = audio == RecordingAudio::Pulse;
+        args << QStringLiteral("-f") << (pulse ? QStringLiteral("pulse") : QStringLiteral("alsa"))
+             << QStringLiteral("-ac") << QStringLiteral("1") << QStringLiteral("-ar")
+             << (pulse ? QStringLiteral("48000") : QStringLiteral("22050"))
+             << QStringLiteral("-i") << QStringLiteral("default");
+    }
     QStringList filters;
     const QString turn = ffmpegRotationFilter(rotation);
     if (!turn.isEmpty()) filters << turn;

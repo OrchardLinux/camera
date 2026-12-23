@@ -11,6 +11,7 @@
 #pragma once
 
 #include "core/cameras.h"
+#include "core/photos.h"
 #include "frameitem.h"
 
 #include <QElapsedTimer>
@@ -44,7 +45,7 @@ public:
     void open(int token, const QString &devicePath, const Mode &preview);
     void close();
     void takeStill(int token, const Mode &still, int rotation, const QString &path, bool square = false);
-    void startRecording(int token, const QString &path, int rotation, bool withAudio = true);
+    void startRecording(int token, const QString &path, int rotation, RecordingAudio audio);
     void stopRecording(int token);
 
 Q_SIGNALS:

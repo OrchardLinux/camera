@@ -7,7 +7,12 @@ the image viewer), the shutter and the switch between the front and back
 cameras; a round 1×/2× button above the shutter picks the telephoto where
 the device has one. Photo, Square and Video modes; a grid and a 3 s or 10 s
 self-timer. Videos go to Videos, named `Video YYYY-MM-DD HH.MM.SS.mp4`,
-recorded with ffmpeg.
+recorded with ffmpeg. Camera uses the local PulseAudio socket (including
+PipeWire's PulseAudio service) for mono audio at 48 kHz when available.
+It falls back to ALSA on systems without that socket.
+When no readable ALSA capture device is present,
+Camera shows “Recording without audio” and saves a silent MP4. It checks
+again at the start of each recording.
 
 It works with any V4L2 camera Qt Multimedia can stream in NV12 or YUYV, an
 Apple ISP's or a USB webcam's, and finds them by what each node reports, not

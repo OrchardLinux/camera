@@ -429,9 +429,13 @@ void Controller::startRecording()
     const QString path = videoPath(directory);
     const int token = m_token, turn = m_rotation;
     CameraWorker *worker = m_worker;
-    QMetaObject::invokeMethod(worker, [worker, token, path, turn] { worker->startRecording(token, path, turn, true); }, Qt::QueuedConnection);
+    const auto audio = recordingAudio(QStringLiteral("/dev/snd"), qEnvironmentVariable("XDG_RUNTIME_DIR"));
+    QMetaObject::invokeMethod(worker, [worker, token, path, turn, audio] {
+        worker->startRecording(token, path, turn, audio);
+    }, Qt::QueuedConnection);
     m_recordToken = token; m_recording = true; m_recordElapsed.start(); m_recordUiTimer.start(); Q_EMIT changed();
-    Q_EMIT toast(QStringLiteral("Recording started"));
+    Q_EMIT toast(audio == RecordingAudio::Silent ? QStringLiteral("Recording without audio")
+                                            : QStringLiteral("Recording started"));
 }
 
 void Controller::stopRecording()

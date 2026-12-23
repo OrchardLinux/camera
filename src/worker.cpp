@@ -324,7 +324,7 @@ void CameraWorker::close()
 #endif
 }
 
-void CameraWorker::startRecording(int token, const QString &path, int rotation, bool withAudio)
+void CameraWorker::startRecording(int token, const QString &path, int rotation, RecordingAudio audio)
 {
     if (m_recorder || m_fd < 0 || !m_seenFrame) {
         Q_EMIT recordingFinished(token, path, QStringLiteral("camera is not ready to record")); return;
@@ -345,7 +345,7 @@ void CameraWorker::startRecording(int token, const QString &path, int rotation, 
                         finishRecording();
                 });
             });
-    m_recorder->start(exe, ffmpegVideoArgs(m_width, m_height, m_pixelFormat, rotation, withAudio, path), QIODevice::ReadWrite);
+    m_recorder->start(exe, ffmpegVideoArgs(m_width, m_height, m_pixelFormat, rotation, audio, path), QIODevice::ReadWrite);
     if (!m_recorder->waitForStarted(1000)) {
         const QString error = m_recorder->errorString(); delete m_recorder; m_recorder = nullptr;
         m_recordAccepting = false; Q_EMIT recordingFinished(token, path, error);
