@@ -3,6 +3,7 @@
 #include "core/orientation.h"
 #include "core/photos.h"
 #include "frameitem.h"
+#include "sleepguard.h"
 #include "worker.h"
 
 #include <QFileInfo>
@@ -64,6 +65,10 @@ Controller::Controller(bool demo, QObject *parent)
     connect(m_worker, &CameraWorker::failed, this, &Controller::onFailed);
     connect(m_worker, &CameraWorker::stillDone, this, &Controller::onStillDone);
     connect(m_worker, &CameraWorker::recordingFinished, this, &Controller::onRecordingFinished);
+    connect(m_worker, &CameraWorker::stopped, this, [this](int token) {
+        if (m_sleepGuard && token == m_sleepToken)
+            m_sleepGuard->release();
+    });
     connect(m_worker, &CameraWorker::fps, this, [this](double perSecond) {
         log(QStringLiteral("%1: %2 fps").arg(m_current >= 0 ? cameraNames().value(m_current) : QString())
                 .arg(perSecond, 0, 'f', 1));
@@ -133,8 +138,12 @@ Controller::Controller(bool demo, QObject *parent)
     const QString latest = latestMedia(picturesDirectory(), videos);
     if (!latest.isEmpty())
         m_lastPhoto = QUrl::fromLocalFile(latest);
-    if (!m_demo)
+    if (!m_demo) {
+        m_sleepGuard = new SleepGuard(this);
+        connect(m_sleepGuard, &SleepGuard::sleeping, this, &Controller::sleep);
+        connect(m_sleepGuard, &SleepGuard::woke, this, &Controller::wake);
         refresh();
+    }
     m_ready = true;
 }
 
@@ -235,8 +244,9 @@ void Controller::select(int index)
     m_started = false;
     m_frameSize = {};
     const int token = ++m_token;
-    if (!m_attached) {
-        Q_EMIT changed(); // attach() opens it
+    if (!m_attached || m_asleep) {
+        m_startTimeout.stop();
+        Q_EMIT changed(); // attach() or wake() opens it
         return;
     }
     QString devicePath;
@@ -310,6 +320,40 @@ void Controller::attach(QObject *frameItem)
         m_current = -2;
         select(index);
     }
+}
+
+// The system is about to sleep: close the camera, so its driver can suspend,
+// and tell logind once it is closed. A recording is finished and kept; a
+// photo in progress or a self-timer is called off.
+void Controller::sleep()
+{
+    if (m_asleep)
+        return;
+    m_asleep = true;
+    cancelCountdown();
+    m_startTimeout.stop();
+    m_started = false;
+    m_frameSize = {};
+    const int token = ++m_token;
+    m_sleepToken = token;
+    log(QStringLiteral("the system is going to sleep: closing the camera"));
+    CameraWorker *worker = m_worker;
+    QMetaObject::invokeMethod(worker, [worker, token] { worker->stop(token); }, Qt::QueuedConnection);
+    Q_EMIT changed();
+}
+
+// Back from sleep (or the sleep failed): open the camera that was showing.
+void Controller::wake()
+{
+    if (!m_asleep)
+        return;
+    m_asleep = false;
+    log(QStringLiteral("the system is back: opening the camera"));
+    if (!m_attached)
+        return;
+    const int index = m_current;
+    m_current = -2;
+    select(index);
 }
 
 void Controller::onFirstFrame(int token, QSize size)

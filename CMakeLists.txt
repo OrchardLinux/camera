@@ -43,6 +43,7 @@ if(OMACAM_BUILD_APP)
         src/actions.cpp src/actions.h
         src/controller.cpp src/controller.h
         src/frameitem.cpp src/frameitem.h
+        src/sleepguard.cpp src/sleepguard.h
         src/theme.cpp src/theme.h
         src/worker.cpp src/worker.h
     )

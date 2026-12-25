@@ -44,6 +44,9 @@ public:
     // On the worker's thread (queued).
     void open(int token, const QString &devicePath, const Mode &preview);
     void close();
+    // Close the camera (a recording is finished, a photo in progress fails),
+    // then say so.
+    void stop(int token);
     void takeStill(int token, const Mode &still, int rotation, const QString &path, bool square = false);
     void startRecording(int token, const QString &path, int rotation, RecordingAudio audio);
     void stopRecording(int token);
@@ -56,6 +59,7 @@ Q_SIGNALS:
     void liveNv12(const omacam::Nv12Frame &frame);
     void fps(double perSecond);
     void recordingFinished(int token, const QString &path, const QString &error);
+    void stopped(int token);
 
 private:
     struct MappedPlane {
