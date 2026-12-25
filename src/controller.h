@@ -19,6 +19,7 @@ namespace omacam {
 
 class CameraWorker;
 class FrameItem;
+class SleepGuard;
 
 class Controller : public QObject
 {
@@ -106,6 +107,8 @@ private:
     void startRecording();
     void stopRecording();
     void endPhoto();
+    void sleep();
+    void wake();
     QSize previewTargetSize() const;
 
     bool m_demo = false;
@@ -124,6 +127,9 @@ private:
     CameraWorker *m_worker = nullptr; // lives on m_thread
     int m_token = 0;                  // the camera opened last
     bool m_started = false;           // its first frame came
+    SleepGuard *m_sleepGuard = nullptr;
+    bool m_asleep = false;            // the system sleeps: no camera is open
+    int m_sleepToken = 0;             // the stop that sleep waits for
     QTimer m_startTimeout;
 
     bool m_software = false;

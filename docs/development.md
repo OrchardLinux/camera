@@ -65,6 +65,12 @@ user-pointer buffers), so there is no zero-copy path through Qt here.
   (`org.omarchy.camera`, `/org/omarchy/camera`) and at Camera's own
   (`org.orchardlinux.camera`, `/org/orchardlinux/camera`). Without a session
   bus it runs all the same.
+- The camera stops before the system sleeps (`src/sleepguard.cpp`): an open
+  camera keeps its ISP powered, and Apple's ISP driver refuses to suspend
+  under it. Camera holds a logind delay lock; when a sleep starts it closes
+  the camera (a recording is finished and kept, a photo in progress is called
+  off), then lets the lock go, and opens the camera again once the system is
+  back. Without a system bus or logind the camera runs as before.
 - SIGINT and SIGTERM quit through the event loop, so the camera is stopped
   and closed as on a normal quit. Nodes Qt could not list because they can't
   be opened (permissions) are logged with the reason.

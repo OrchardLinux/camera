@@ -311,6 +311,17 @@ void CameraWorker::stopStream()
 #endif
 }
 
+void CameraWorker::stop(int token)
+{
+    if (m_stillPending)
+        finishStill(QStringLiteral("the system went to sleep"));
+    close(); // finishes a recording, so its video is kept
+    m_token = token;
+    m_seenFrame = false;
+    m_devicePath.clear();
+    Q_EMIT stopped(token);
+}
+
 void CameraWorker::close()
 {
     if (m_recorder)
