@@ -8,6 +8,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <cmath>
+
 using namespace omacam;
 
 namespace {
@@ -142,6 +144,26 @@ private Q_SLOTS:
         QCOMPARE(previewTarget(990000, false), QSize(1280, 720));           // A7, 1 GB
         QCOMPARE(previewTarget(8 * 1024 * 1024, true), QSize(1280, 720));   // no GPU
         QCOMPARE(previewTarget(0, false), QSize(1920, 1080));               // unknown
+    }
+
+    void shapes()
+    {
+        // A phone's 9:16 panel keeps 16:9, in either orientation.
+        QCOMPARE(previewShape(QSize(1920, 1080), QSize(1080, 1920)), QSize(1920, 1080));
+        QCOMPARE(previewShape(QSize(1920, 1080), QSize(1920, 1080)), QSize(1920, 1080));
+        // A 4:3 tablet window (iPad Air 2, 1536x2048 less the panel) gets
+        // the same pixel count at its shape, so previewMode() picks a 4:3
+        // mode: the whole sensor, as the photos show it.
+        const QSize ipad = previewShape(QSize(1280, 720), QSize(1536, 1996));
+        QVERIFY(std::abs(double(ipad.width()) / ipad.height() - 1996.0 / 1536) < 0.01);
+        QVERIFY(std::abs(double(ipad.width()) * ipad.height() - 1280.0 * 720) < 3000);
+        const QList<Mode> air2 = {{PixelFormat::NV12, QSize(1920, 1080)}, {PixelFormat::NV12, QSize(1280, 720)},
+                                  {PixelFormat::NV12, QSize(1296, 972)}, {PixelFormat::NV12, QSize(1024, 768)},
+                                  {PixelFormat::NV12, QSize(640, 480)}};
+        QCOMPARE(previewMode(air2, ipad)->size, QSize(1024, 768));
+        QCOMPARE(previewMode(air2, previewShape(QSize(1280, 720), QSize(720, 1280)))->size, QSize(1280, 720));
+        // No window yet: the target as it is.
+        QCOMPARE(previewShape(QSize(1280, 720), QSize()), QSize(1280, 720));
     }
 
     void crop()

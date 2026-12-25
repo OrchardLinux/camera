@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QRegularExpression>
 
+#include <cmath>
+
 namespace omacam {
 
 int outputTransform(Qt::ScreenOrientation o, bool panelPortrait)
@@ -92,6 +94,16 @@ QSize previewTarget(qint64 memory, bool software)
 {
     const bool small = memory > 0 && memory <= 2LL * 1024 * 1024;
     return small || software ? QSize(1280, 720) : QSize(1920, 1080);
+}
+
+QSize previewShape(QSize target, QSize window)
+{
+    if (target.isEmpty() || window.isEmpty())
+        return target;
+    const double shape = double(qMax(window.width(), window.height())) / qMin(window.width(), window.height());
+    const double pixels = double(target.width()) * target.height();
+    const int height = qRound(std::sqrt(pixels / shape));
+    return QSize(qRound(height * shape), height);
 }
 
 QRectF cropToFill(QSizeF source, QSizeF target)
