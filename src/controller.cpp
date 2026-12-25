@@ -186,7 +186,7 @@ QSize Controller::previewTargetSize() const
 {
     if (const auto s = sizeFromEnv("OMACAM_PREVIEW"))
         return *s;
-    return previewTarget(memoryKiB(), m_software);
+    return previewShape(previewTarget(memoryKiB(), m_software), m_windowPixels);
 }
 
 void Controller::refresh()

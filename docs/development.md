@@ -45,10 +45,13 @@ camera copies each frame once out of the driver's buffer: the Apple ISP only
 offers mmap'd buffers, which Qt does not hand out in place (it would with
 user-pointer buffers), so there is no zero-copy path through Qt here.
 
-- The live picture: NV12 before YUYV; the mode whose shape is nearest
-  1920x1080's and the largest of those up to that size (turned, a 1080x1920
-  phone panel pixel for pixel). On a board with 2 GB of memory or less, or
-  drawing on the CPU, up to 1280x720 instead. `OMACAM_PREVIEW=WxH` sets it.
+- The live picture: NV12 before YUYV; the mode whose shape is nearest the
+  window's and the largest of those up to 1920x1080's pixel count (turned, a
+  1080x1920 phone panel pixel for pixel; on a 4:3 tablet a 4:3 mode, which
+  shows the whole sensor as the photos do, where a 16:9 one would be cropped
+  at its long sides to fill the window). On a board with 2 GB of memory or
+  less, or drawing on the CPU, up to 1280x720's pixel count instead.
+  `OMACAM_PREVIEW=WxH` sets it.
 - A photo switches the camera to its largest mode, waits 0.8 s for auto
   exposure to settle, takes the next frame, switches back, and converts the
   frame to an upright RGB picture in one pass on a worker thread (BT.601, as

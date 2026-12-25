@@ -56,6 +56,12 @@ qint64 memoryKiB(const QString &meminfo = QStringLiteral("/proc/meminfo"));
 // renderer draws the picture on the CPU).
 QSize previewTarget(qint64 memoryKiB, bool softwareRendering);
 
+// TARGET's pixel count in the shape of a WINDOW (any orientation), wide as
+// cameras' frames are: the live picture fills the window, so a 4:3 tablet
+// gets a 4:3 mode that shows the whole sensor, as its photos do, instead of
+// a 16:9 one cropped at its long sides. Without a window: TARGET.
+QSize previewShape(QSize target, QSize window);
+
 // The part of an image of SOURCE size that fills an item of TARGET size
 // without stretching (centred, the rest cropped).
 QRectF cropToFill(QSizeF source, QSizeF target);
