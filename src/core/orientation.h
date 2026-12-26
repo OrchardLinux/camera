@@ -28,9 +28,14 @@ int outputTransform(Qt::ScreenOrientation orientation, bool panelPortrait);
 // When the device rotates, a front-facing camera (looking toward the user)
 // turns in the opposite sense relative to the viewer compared to a rear-facing
 // camera, so the output transform is subtracted for front cameras and added
-// for rear cameras.
+// for rear cameras.  A front sensor whose reported rotation is 180 degrees
+// (the picture already needs a half-turn on the device held upright) is the
+// exception: that half-turn cancels the mirror reversal, leaving just the
+// output transform to add.
 inline int windowRotation(int deviceRotation, int outputTransform, bool front = false)
 {
+    if (front && deviceRotation == 180)
+        return ((outputTransform % 360) + 360) % 360;
     const int delta = front ? -outputTransform : outputTransform;
     return (((deviceRotation + delta) % 360) + 360) % 360;
 }

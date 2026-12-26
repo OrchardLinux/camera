@@ -63,16 +63,20 @@ private Q_SLOTS:
         QCOMPARE(windowRotation(180, 180, false), 0);
         QCOMPARE(windowRotation(180, 270, false), 90);
 
-        // Front camera subtracts the output transform: 0 and 180 coincide with
-        // rear, while 90 and 270 differ by 180 degrees to stay upright.
+        // A front sensor reported upright (0) subtracts the output
+        // transform: 0 and 180 coincide with rear, while 90 and 270 differ
+        // by 180 degrees to stay upright.
         QCOMPARE(windowRotation(0, 0, true), 0);
         QCOMPARE(windowRotation(0, 90, true), 270);
         QCOMPARE(windowRotation(0, 180, true), 180);
         QCOMPARE(windowRotation(0, 270, true), 90);
 
-        QCOMPARE(windowRotation(180, 0, true), 180);
+        // A front sensor reported at 180 degrees (the iPad 4's front
+        // camera): its half-turn cancels the front reversal, so the output
+        // transform is added as for a rear camera.
+        QCOMPARE(windowRotation(180, 0, true), 0);
         QCOMPARE(windowRotation(180, 90, true), 90);
-        QCOMPARE(windowRotation(180, 180, true), 0);
+        QCOMPARE(windowRotation(180, 180, true), 180);
         QCOMPARE(windowRotation(180, 270, true), 270);
 
         // Portrait panel front camera (deviceRotation 90) across all 4 turns.
