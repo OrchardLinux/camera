@@ -252,6 +252,7 @@ QSGNode *FrameItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             mat = new Nv12Material(window(), m_gpuFailed);
             node->setMaterial(mat);
             node->setFlag(QSGNode::OwnsMaterial);
+            m_dirty = true;
         } else {
             mat = static_cast<Nv12Material *>(node->material());
             mat->window = window();
@@ -318,9 +319,15 @@ QSGNode *FrameItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         node = window()->createImageNode();
         node->setOwnsTexture(true);
         node->setFiltering(QSGTexture::Linear);
+        m_dirty = true;
     }
     if (m_dirty) {
-        node->setTexture(window()->createTextureFromImage(img));
+        QSGTexture *texture = window()->createTextureFromImage(img);
+        if (!texture) {
+            delete node;
+            return nullptr;
+        }
+        node->setTexture(texture);
         m_dirty = false;
     }
     node->setRect(boundingRect());
