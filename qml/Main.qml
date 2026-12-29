@@ -21,6 +21,7 @@ Window {
     readonly property int stripHeight: 154
     readonly property int homeInset: height / Math.max(1, width) > 2 ? 20 : 0
     readonly property color scrim: "#8c000000"
+    readonly property bool lastPhotoIsVideo: controller.lastPhoto.toString().toLowerCase().endsWith(".mp4")
 
     FrameItem {
         id: frame
@@ -184,7 +185,7 @@ Window {
                     id: photo
                     anchors.fill: parent
                     anchors.margins: 2
-                    source: controller.lastPhoto
+                    source: window.lastPhotoIsVideo ? "" : controller.lastPhoto
                     sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
