@@ -27,8 +27,8 @@ constexpr int StartTimeoutMs = 6000;
 // The worker gives up on a photo after 8 s without its frame; this is the
 // window's own limit, should the worker not answer at all.
 constexpr int PhotoTimeoutMs = 15000;
-// How long Camera is not the active window before its camera closes: a short
-// change of focus does not restart the picture.
+// How long Camera is hidden before its camera closes: a window that passes over
+// it, or a compositor that stalls, does not restart the picture.
 constexpr int BackgroundDelayMs = 1000;
 
 void log(const QString &text)
@@ -148,7 +148,6 @@ Controller::Controller(bool demo, QObject *parent)
         m_backgroundDelay.setSingleShot(true);
         m_backgroundDelay.setInterval(BackgroundDelayMs);
         connect(&m_backgroundDelay, &QTimer::timeout, this, &Controller::enterBackground);
-        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &Controller::onApplicationState);
         refresh();
     }
     m_ready = true;
@@ -317,6 +316,8 @@ void Controller::attach(QObject *frameItem)
         connect(window, &QWindow::widthChanged, this, measure);
         connect(window, &QWindow::heightChanged, this, measure);
         m_windowPixels = window->size() * window->devicePixelRatio();
+        // QWindow has no signal for it.
+        window->installEventFilter(this);
     }
     log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
             .arg(memoryKiB() / 1024));
@@ -342,7 +343,7 @@ void Controller::sleep()
 }
 
 // Back from sleep (or the sleep failed): open the camera that was showing,
-// unless Camera is in the background.
+// unless Camera is hidden.
 void Controller::wake()
 {
     if (!m_asleep)
@@ -354,42 +355,53 @@ void Controller::wake()
     reopenCamera();
 }
 
-// Only the app in front uses the camera. In the background it closes, so its
-// ISP powers down; a recording goes on, and the camera closes once it ends.
-void Controller::onApplicationState(Qt::ApplicationState state)
+// Only a Camera that can be seen uses the camera. Hidden (minimized, covered,
+// the screen locked) it closes, so its ISP powers down; a recording goes on,
+// and the camera closes once it ends. The focus does not count: Camera is
+// still seen under the control center or beside another window.
+bool Controller::eventFilter(QObject *object, QEvent *event)
 {
-    if (state != Qt::ApplicationActive) {
+    if (event->type() == QEvent::Expose) {
+        if (auto *window = qobject_cast<QWindow *>(object))
+            setHidden(!window->isExposed());
+    }
+    return QObject::eventFilter(object, event);
+}
+
+void Controller::setHidden(bool hidden)
+{
+    if (hidden == m_hidden)
+        return;
+    m_hidden = hidden;
+    if (hidden) {
         checkBackground();
         return;
     }
-    m_wasActive = true;
     m_backgroundDelay.stop();
     if (!m_background)
         return;
     m_background = false;
     if (m_asleep)
         return; // wake() opens it
-    log(QStringLiteral("in front again: opening the camera"));
+    log(QStringLiteral("visible again: opening the camera"));
     reopenCamera();
 }
 
 void Controller::checkBackground()
 {
-    // A window that was never in front (a compositor that does not activate
-    // windows, a test without one) keeps its camera.
-    if (m_wasActive && !m_background && QGuiApplication::applicationState() != Qt::ApplicationActive)
+    if (m_hidden && !m_background)
         m_backgroundDelay.start();
 }
 
 void Controller::enterBackground()
 {
     // onRecordingFinished() and endPhoto() ask again.
-    if (m_background || m_recording || m_busy || QGuiApplication::applicationState() == Qt::ApplicationActive)
+    if (m_background || m_recording || m_busy || !m_hidden)
         return;
     m_background = true;
     if (m_asleep)
         return; // closed already
-    log(QStringLiteral("in the background: closing the camera"));
+    log(QStringLiteral("hidden: closing the camera"));
     closeCamera();
 }
 
