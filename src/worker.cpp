@@ -1,6 +1,7 @@
 #include "worker.h"
 
 #include "core/photos.h"
+#include "core/qr.h"
 
 #include <QByteArray>
 #include <QDir>
@@ -10,6 +11,7 @@
 #include <QMetaObject>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QThread>
 #include <QThreadPool>
 
 #ifdef __linux__
@@ -30,6 +32,8 @@ namespace {
 // The first frames in a new mode are dark while auto exposure settles.
 constexpr int StillSettleMs = 800;
 constexpr quint32 BufferCount = 4;
+// The least time between two looks for a QR code.
+constexpr int QrIntervalMs = 250;
 
 #ifdef __linux__
 int xioctl(int fd, unsigned long request, void *arg)
@@ -91,6 +95,8 @@ QString saveStill(const OwnedYuv &owned, int rotation, const QString &path, bool
 CameraWorker::CameraWorker(QObject *parent)
     : QObject(parent)
 {
+    m_qrPool.setMaxThreadCount(1);
+    m_qrPool.setThreadPriority(QThread::LowPriority);
 }
 
 CameraWorker::~CameraWorker()
@@ -104,6 +110,49 @@ void CameraWorker::setLiveConfig(int rotation, QSize targetSize, bool gpuNv12)
     m_liveRotation = rotation;
     m_liveTarget = targetSize;
     m_liveGpuNv12 = gpuNv12;
+}
+
+void CameraWorker::setQrScan(bool on, double aspect, int epoch)
+{
+    QMutexLocker lock(&m_lock);
+    m_qrOn = on;
+    m_qrAspect = aspect;
+    m_qrEpoch = epoch;
+}
+
+// LUMA is a frame's copy that the picture was already given, shared and not
+// copied again. It is reduced and searched on the search's own thread, one
+// frame at a time, none queued.
+void CameraWorker::scanForQr(const QByteArray &luma, PixelFormat format, int width, int height, int stride)
+{
+    bool on = false;
+    double aspect = 0;
+    int epoch = 0;
+    {
+        QMutexLocker lock(&m_lock);
+        on = m_qrOn;
+        aspect = m_qrAspect;
+        epoch = m_qrEpoch;
+    }
+    // A photo's frames are full size: no search while one is taken.
+    if (!on || m_stillPending || m_recorder || m_qrBusy || luma.isEmpty()
+        || (m_qrPacer.isValid() && m_qrPacer.elapsed() < QrIntervalMs))
+        return;
+    m_qrPacer.restart();
+    m_qrBusy = true;
+    ++m_qrSearches;
+    CameraWorker *self = this;
+    m_qrPool.start([self, luma, format, width, height, stride, aspect, epoch] {
+        YuvFrame frame;
+        frame.format = format == PixelFormat::YUYV ? YuvFrame::YUYV : YuvFrame::NV12;
+        frame.width = width;
+        frame.height = height;
+        frame.y = reinterpret_cast<const uchar *>(luma.constData());
+        frame.yStride = stride;
+        if (const auto text = decodeQr(reducedGrey(frame, aspect)))
+            Q_EMIT self->qrSeen(epoch, *text);
+        self->m_qrBusy = false;
+    });
 }
 
 void CameraWorker::open(int token, const QString &devicePath, const Mode &preview)
@@ -460,7 +509,8 @@ void CameraWorker::onReadable()
             m_fpsSince.start();
         ++m_frames;
         if (m_fpsSince.elapsed() >= 1000) {
-            Q_EMIT fps(m_frames * 1000.0 / m_fpsSince.elapsed());
+            Q_EMIT fps(m_frames * 1000.0 / m_fpsSince.elapsed(), m_qrSearches);
+            m_qrSearches = 0;
             m_frames = 0;
             m_fpsSince.restart();
         }
@@ -581,10 +631,12 @@ void CameraWorker::onReadable()
             nv12.rotation = rotation;
             nv12.yData = packPlane(ySrc, m_yStride, m_width, m_height);
             nv12.uvData = packPlane(uvSrc, m_uvStride, m_width, m_height / 2);
+            scanForQr(nv12.yData, PixelFormat::NV12, m_width, m_height, m_width);
             Q_EMIT liveNv12(nv12);
         }
     } else if (!m_converting.exchange(true)) {
         OwnedYuv liveCopy = captureStillNow ? stillCopy : copyFrame();
+        scanForQr(liveCopy.yData, m_pixelFormat, liveCopy.width, liveCopy.height, liveCopy.yStride);
         CameraWorker *self = this;
         QThreadPool::globalInstance()->start([self, liveCopy = std::move(liveCopy), rotation, target] {
             const QImage image = target.isValid() ? toUprightImage(liveCopy.view(), rotation, target)

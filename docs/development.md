@@ -56,6 +56,20 @@ user-pointer buffers), so there is no zero-copy path through Qt here.
   exposure to settle, takes the next frame, switches back, and converts the
   frame to an upright RGB picture in one pass on a worker thread (BT.601, as
   John Beatty's app did through libswscale), saved as a JPEG (quality 92).
+- QR codes (`src/core/qr.cpp`, zxing-cpp), in Photo and Square modes: at most
+  four times a second one low-priority thread takes the frame's copy the
+  picture was given (no further copy), samples the luma of the part on screen
+  into a grey picture no longer than 960 pixels on a side (NV12's Y plane, or
+  every other byte of YUYV) and searches it for a QR code. No frame is queued.
+  `OMACAM_FPS=1` also logs how many searches ran each second. It stops in Video mode, during a photo, while the
+  window is not on screen and before sleep. The content is untrusted: shown as
+  plain text, never logged; only http and https can be opened (`xdg-open`,
+  no shell), with international host names in their ASCII form. Wi-Fi
+  passwords and one-time password secrets are not shown. Copy marks the
+  clipboard as sensitive. Join (`src/wifijoin.cpp`) hands the passphrase to
+  NetworkManager over D-Bus on its own thread; it never changes a saved
+  profile, and removes the one it added when the join fails or Camera closes before it
+  has connected.
 - One camera streams at a time: a switch stops and closes the old node before
   the next opens, as an ISP that serves one camera at a time needs.
 - The 1×/2× button picks a back camera whose name says Telephoto. With no
@@ -82,8 +96,8 @@ user-pointer buffers), so there is no zero-copy path through Qt here.
 
 # Building and testing
 
-Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`, `qt6-shadertools`) and
-CMake; recording video runs `ffmpeg`.
+Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`, `qt6-shadertools`),
+zxing-cpp 3 and CMake; recording video runs `ffmpeg`.
 
     cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build build
@@ -92,10 +106,11 @@ CMake; recording video runs `ffmpeg`.
 The unit tests need no camera and no display: camera discovery from fake V4L2
 answers (the iPhone 7 Plus's three cameras and a codec node, webcams), the
 turn and mirror, the cameras' names for scripts, the live and photo modes, photo names, finding the last
-photo, and the conversion of padded NV12 and YUYV frames for every turn.
+photo, the conversion of padded NV12 and YUYV frames for every turn, and QR codes in
+NV12 and YUYV frames with what their content may be used for.
 
 `OMACAM_DEMO=1 omacam` shows the controls over a stand-in picture, without a
-camera. For CI: `OMACAM_SCREENSHOT=FILE` (with `OMACAM_SCREENSHOT_DELAY`
+camera; with `OMACAM_TEST_QR=TEXT` also the chip for a QR code with TEXT. For CI: `OMACAM_SCREENSHOT=FILE` (with `OMACAM_SCREENSHOT_DELAY`
 seconds) saves the window and quits; `OMACAM_TEST_PHOTO=FILE` puts a photo in
 the thumbnail; `OMACAM_TEST_SHOOT=1` takes a photo two seconds after the first
 frame and says where it went (`=dbus`: the photo a script asks for over

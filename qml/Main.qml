@@ -291,6 +291,153 @@ Window {
         }
     }
 
+    // A QR code in the picture: what it says, and what a tap does with it.
+    // Nothing happens without the tap; the content is shown as plain text.
+    Rectangle {
+        id: qrChip
+        readonly property bool shown: controller.available && controller.qrTitle !== ""
+        // What is shown, kept while the chip fades out.
+        property string title: ""
+        property string detail: ""
+        property bool link: false
+        property bool wifi: false
+        property bool canCopy: false
+        property bool canJoin: false
+        property string refusal: ""
+        property int join: 0
+        readonly property real widest: Math.min(420, window.width - 64)
+        // A host name is never shortened: one that needs more than two lines
+        // is not shown, and its link can only be copied.
+        readonly property bool hostTooLong: link && hostProbe.lineCount > 2
+        readonly property bool opens: link && !hostTooLong
+        readonly property real textWidth: widest - 32 - 12 - qrAction.implicitWidth
+            - (qrSecond.visible ? qrSecond.implicitWidth + 24 : 0)
+        function take() {
+            if (controller.qrTitle === "")
+                return
+            title = controller.qrTitle
+            detail = controller.qrDetail
+            link = controller.qrIsLink
+            wifi = controller.qrIsWifi
+            canCopy = controller.qrCanCopy
+            canJoin = controller.qrCanJoin
+            refusal = controller.qrRefusal
+            join = controller.qrJoin
+        }
+        Component.onCompleted: take()
+        Connections {
+            target: controller
+            function onQrChanged() { qrChip.take() }
+        }
+        anchors {
+            horizontalCenter: parent.horizontalCenter
+            bottom: strip.top
+            // Above the 1x / 2x button where there is one.
+            bottomMargin: controller.hasTele && !controller.front ? 60 : 12
+        }
+        opacity: shown ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            enabled: controller.qrFade
+            NumberAnimation { duration: 180 }
+        }
+        width: qrRow.width + 32
+        height: Math.max(44, qrRow.height + 16)
+        radius: 22
+        color: qrMouse.pressed ? "#cc333333" : "#cc000000"
+        border.color: "#33ffffff"
+        border.width: 1
+        Text {
+            id: hostProbe
+            visible: false
+            // The room the title has beside "Open".
+            width: qrChip.widest - 32 - 12 - openMetrics.advanceWidth
+            text: qrChip.link ? qrChip.title : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            font: qrTitleText.font
+        }
+        TextMetrics { id: openMetrics; text: "Open"; font: qrAction.font }
+        Row {
+            id: qrRow
+            z: 1 // Copy password beside Join takes its own taps
+            anchors.centerIn: parent
+            spacing: 12
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(qrTitleText.width, qrDetailText.visible ? qrDetailText.width : 0)
+                spacing: 2
+                Text {
+                    id: qrTitleText
+                    width: Math.min(Math.ceil(implicitWidth), qrChip.textWidth)
+                    text: qrChip.hostTooLong ? "Long web address"
+                        : qrChip.wifi && qrChip.detail !== "" ? qrChip.detail : qrChip.title
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    maximumLineCount: 2
+                    elide: qrChip.opens ? Text.ElideNone : Text.ElideRight
+                    color: "white"
+                    font.family: Theme.font
+                    font.pixelSize: 14
+                    font.bold: true
+                }
+                Text {
+                    id: qrDetailText
+                    visible: text !== ""
+                    width: Math.min(Math.ceil(implicitWidth), qrChip.textWidth)
+                    text: qrChip.hostTooLong ? ""
+                        : !qrChip.wifi ? qrChip.detail
+                        : qrChip.join === 3 ? "Couldn't join"
+                        : qrChip.refusal !== "" ? qrChip.refusal : "Wi-Fi network"
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: "#b3ffffff"
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                }
+            }
+            Text {
+                id: qrSecond
+                anchors.verticalCenter: parent.verticalCenter
+                visible: qrChip.canJoin && qrChip.canCopy
+                rightPadding: 12
+                text: controller.qrCopied ? "Copied" : "Copy password"
+                textFormat: Text.PlainText
+                color: "white"
+                font.family: Theme.font
+                font.pixelSize: 14
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.topMargin: -14
+                    anchors.bottomMargin: -14
+                    enabled: qrChip.shown && qrSecond.visible
+                    onPressed: controller.pressQr()
+                    onClicked: controller.copyQr()
+                }
+            }
+            Text {
+                id: qrAction
+                anchors.verticalCenter: parent.verticalCenter
+                visible: qrChip.opens || qrChip.canCopy || qrChip.canJoin
+                text: qrChip.canJoin ? ["Join", "Joining…", "Joined", "Try again"][qrChip.join]
+                    : controller.qrCopied ? "Copied" : qrChip.opens ? "Open" : qrChip.wifi ? "Copy password" : "Copy"
+                textFormat: Text.PlainText
+                color: "#ffd60a"
+                font.family: Theme.font
+                font.pixelSize: 14
+                font.bold: true
+            }
+        }
+        MouseArea {
+            id: qrMouse
+            anchors.fill: parent
+            enabled: qrChip.shown
+            onPressed: controller.pressQr()
+            onClicked: qrChip.opens ? controller.openQr()
+                : qrChip.canJoin ? controller.joinQr() : controller.copyQr()
+        }
+    }
+
     // A failure, briefly.
     Rectangle {
         id: toast

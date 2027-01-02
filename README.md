@@ -5,7 +5,12 @@ screen, and a shutter that saves a full-size photo to Pictures. Under the
 picture, a dark see-through strip holds the last photo (a tap opens it in
 the image viewer), the shutter and the switch between the front and back
 cameras; a round 1×/2× button above the shutter picks the telephoto where
-the device has one. Photo, Square and Video modes; a grid and a 3 s or 10 s
+the device has one. In Photo and Square modes a QR code in the picture shows a small chip
+with its content: a tap opens an http or https link in the browser (its host
+name is shown first) or copies anything else. A Wi-Fi code has Join, which
+joins through NetworkManager, and Copy password. Nothing opens by itself, and
+the content is never logged or saved.
+Photo, Square and Video modes; a grid and a 3 s or 10 s
 self-timer. Videos go to Videos, named `Video YYYY-MM-DD HH.MM.SS.mp4`,
 recorded with ffmpeg. Camera uses the local PulseAudio socket (including
 PipeWire's PulseAudio service) for mono audio at 48 kHz when available.

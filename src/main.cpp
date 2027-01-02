@@ -109,12 +109,19 @@ int main(int argc, char **argv)
     }
     if (const QString photo = qEnvironmentVariable("OMACAM_TEST_PHOTO"); !photo.isEmpty())
         controller.setLastPhoto(photo);
+    // With OMACAM_DEMO: a stand-in QR code's content, for screenshots.
+    const QString demoQr = demo ? qEnvironmentVariable("OMACAM_TEST_QR") : QString();
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("controller"), &controller);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
     engine.loadFromModule("Omacam", "Main");
+    QTimer demoQrTimer;
+    if (!demoQr.isEmpty()) {
+        QObject::connect(&demoQrTimer, &QTimer::timeout, &controller, [&] { controller.showQr(demoQr); });
+        demoQrTimer.start(500);
+    }
 
     QObject::connect(&server, &QLocalServer::newConnection, &app, [&server] {
         while (QLocalSocket *socket = server.nextPendingConnection()) {
@@ -175,5 +182,9 @@ int main(int argc, char **argv)
         });
     }
 
-    return app.exec();
+    const int result = app.exec();
+    // Closing can take a while: a Camera opened meanwhile must not be handed
+    // to this one.
+    server.close();
+    return result;
 }
