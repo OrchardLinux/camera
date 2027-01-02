@@ -27,6 +27,9 @@ constexpr int StartTimeoutMs = 6000;
 // The worker gives up on a photo after 8 s without its frame; this is the
 // window's own limit, should the worker not answer at all.
 constexpr int PhotoTimeoutMs = 15000;
+// How long Camera is hidden before its camera closes: a window that passes over
+// it, or a compositor that stalls, does not restart the picture.
+constexpr int BackgroundDelayMs = 1000;
 
 void log(const QString &text)
 {
@@ -142,6 +145,9 @@ Controller::Controller(bool demo, QObject *parent)
         m_sleepGuard = new SleepGuard(this);
         connect(m_sleepGuard, &SleepGuard::sleeping, this, &Controller::sleep);
         connect(m_sleepGuard, &SleepGuard::woke, this, &Controller::wake);
+        m_backgroundDelay.setSingleShot(true);
+        m_backgroundDelay.setInterval(BackgroundDelayMs);
+        connect(&m_backgroundDelay, &QTimer::timeout, this, &Controller::enterBackground);
         refresh();
     }
     m_ready = true;
@@ -244,9 +250,9 @@ void Controller::select(int index)
     m_started = false;
     m_frameSize = {};
     const int token = ++m_token;
-    if (!m_attached || m_asleep) {
+    if (!m_attached || paused()) {
         m_startTimeout.stop();
-        Q_EMIT changed(); // attach() or wake() opens it
+        Q_EMIT changed(); // attach() or reopenCamera() opens it
         return;
     }
     QString devicePath;
@@ -310,6 +316,8 @@ void Controller::attach(QObject *frameItem)
         connect(window, &QWindow::widthChanged, this, measure);
         connect(window, &QWindow::heightChanged, this, measure);
         m_windowPixels = window->size() * window->devicePixelRatio();
+        // QWindow has no signal for it.
+        window->installEventFilter(this);
     }
     log(QStringLiteral("drawing on the %1, %2 MB of memory").arg(m_software ? QStringLiteral("CPU") : QStringLiteral("GPU"))
             .arg(memoryKiB() / 1024));
@@ -330,25 +338,90 @@ void Controller::sleep()
     if (m_asleep)
         return;
     m_asleep = true;
-    cancelCountdown();
-    m_startTimeout.stop();
-    m_started = false;
-    m_frameSize = {};
-    const int token = ++m_token;
-    m_sleepToken = token;
     log(QStringLiteral("the system is going to sleep: closing the camera"));
-    CameraWorker *worker = m_worker;
-    QMetaObject::invokeMethod(worker, [worker, token] { worker->stop(token); }, Qt::QueuedConnection);
-    Q_EMIT changed();
+    m_sleepToken = closeCamera();
 }
 
-// Back from sleep (or the sleep failed): open the camera that was showing.
+// Back from sleep (or the sleep failed): open the camera that was showing,
+// unless Camera is hidden.
 void Controller::wake()
 {
     if (!m_asleep)
         return;
     m_asleep = false;
+    if (m_background)
+        return;
     log(QStringLiteral("the system is back: opening the camera"));
+    reopenCamera();
+}
+
+// Only a Camera that can be seen uses the camera. Hidden (minimized, covered,
+// the screen locked) it closes, so its ISP powers down; a recording goes on,
+// and the camera closes once it ends. The focus does not count: Camera is
+// still seen under the control center or beside another window.
+bool Controller::eventFilter(QObject *object, QEvent *event)
+{
+    if (event->type() == QEvent::Expose) {
+        if (auto *window = qobject_cast<QWindow *>(object))
+            setHidden(!window->isExposed());
+    }
+    return QObject::eventFilter(object, event);
+}
+
+void Controller::setHidden(bool hidden)
+{
+    if (hidden == m_hidden)
+        return;
+    m_hidden = hidden;
+    if (hidden) {
+        checkBackground();
+        return;
+    }
+    m_backgroundDelay.stop();
+    if (!m_background)
+        return;
+    m_background = false;
+    if (m_asleep)
+        return; // wake() opens it
+    log(QStringLiteral("visible again: opening the camera"));
+    reopenCamera();
+}
+
+void Controller::checkBackground()
+{
+    if (m_hidden && !m_background)
+        m_backgroundDelay.start();
+}
+
+void Controller::enterBackground()
+{
+    // onRecordingFinished() and endPhoto() ask again.
+    if (m_background || m_recording || m_busy || !m_hidden)
+        return;
+    m_background = true;
+    if (m_asleep)
+        return; // closed already
+    log(QStringLiteral("hidden: closing the camera"));
+    closeCamera();
+}
+
+// Close the camera on its thread; CameraWorker::stopped() brings the token
+// back once it is closed.
+int Controller::closeCamera()
+{
+    cancelCountdown();
+    m_startTimeout.stop();
+    m_started = false;
+    m_frameSize = {};
+    const int token = ++m_token;
+    CameraWorker *worker = m_worker;
+    QMetaObject::invokeMethod(worker, [worker, token] { worker->stop(token); }, Qt::QueuedConnection);
+    Q_EMIT changed();
+    return token;
+}
+
+void Controller::reopenCamera()
+{
     if (!m_attached)
         return;
     const int index = m_current;
@@ -496,6 +569,7 @@ void Controller::onRecordingFinished(int token, const QString &path, const QStri
     if (error.isEmpty() && !path.isEmpty()) {
         setLastPhoto(path); Q_EMIT toast(QStringLiteral("Saved video"));
     } else Q_EMIT toast(error.isEmpty() ? QStringLiteral("Couldn't save video") : error);
+    checkBackground();
 }
 
 void Controller::onStillDone(int token, const QString &path, QSize size, const QString &error)
@@ -519,6 +593,7 @@ void Controller::endPhoto()
     m_photoTimeout.stop();
     m_busy = false;
     Q_EMIT busyChanged();
+    checkBackground();
 }
 
 void Controller::setLastPhoto(const QString &path)

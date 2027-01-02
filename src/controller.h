@@ -69,6 +69,8 @@ public:
     bool gridEnabled() const { return m_gridEnabled; }
     int timerSeconds() const { return m_timerSeconds; }
     int countdownRemaining() const { return m_countdownRemaining; }
+    // No camera is open: the system sleeps or Camera is hidden.
+    bool paused() const { return m_asleep || m_background; }
 
     // The window's FrameItem. The camera starts once it is attached.
     Q_INVOKABLE void attach(QObject *frameItem);
@@ -109,6 +111,12 @@ private:
     void endPhoto();
     void sleep();
     void wake();
+    bool eventFilter(QObject *object, QEvent *event) override;
+    void setHidden(bool hidden);
+    void checkBackground();
+    void enterBackground();
+    int closeCamera();
+    void reopenCamera();
     QSize previewTargetSize() const;
 
     bool m_demo = false;
@@ -130,6 +138,9 @@ private:
     SleepGuard *m_sleepGuard = nullptr;
     bool m_asleep = false;            // the system sleeps: no camera is open
     int m_sleepToken = 0;             // the stop that sleep waits for
+    bool m_background = false;        // hidden for a while: no camera is open
+    bool m_hidden = false;            // nothing of the window can be seen
+    QTimer m_backgroundDelay;
     QTimer m_startTimeout;
 
     bool m_software = false;
