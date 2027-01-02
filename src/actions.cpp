@@ -96,7 +96,10 @@ ActionDescriptions Actions::DescribeAll()
 void Actions::Activate(const QString &name, const QVariantList &parameter, const QVariantMap &)
 {
     if (name == QLatin1String("photo")) {
-        m_controller->takePhoto();
+        if (m_controller->paused())
+            fail(QStringLiteral("Camera is in the background: bring it to the front to take a photo"));
+        else
+            m_controller->takePhoto();
     } else if (name == QLatin1String("camera")) {
         const QString wanted = firstString(parameter);
         if (wanted.isEmpty())

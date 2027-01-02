@@ -27,6 +27,9 @@ constexpr int StartTimeoutMs = 6000;
 // The worker gives up on a photo after 8 s without its frame; this is the
 // window's own limit, should the worker not answer at all.
 constexpr int PhotoTimeoutMs = 15000;
+// How long Camera is not the active window before its camera closes: a short
+// change of focus does not restart the picture.
+constexpr int BackgroundDelayMs = 1000;
 
 void log(const QString &text)
 {
@@ -142,6 +145,10 @@ Controller::Controller(bool demo, QObject *parent)
         m_sleepGuard = new SleepGuard(this);
         connect(m_sleepGuard, &SleepGuard::sleeping, this, &Controller::sleep);
         connect(m_sleepGuard, &SleepGuard::woke, this, &Controller::wake);
+        m_backgroundDelay.setSingleShot(true);
+        m_backgroundDelay.setInterval(BackgroundDelayMs);
+        connect(&m_backgroundDelay, &QTimer::timeout, this, &Controller::enterBackground);
+        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &Controller::onApplicationState);
         refresh();
     }
     m_ready = true;
@@ -244,9 +251,9 @@ void Controller::select(int index)
     m_started = false;
     m_frameSize = {};
     const int token = ++m_token;
-    if (!m_attached || m_asleep) {
+    if (!m_attached || paused()) {
         m_startTimeout.stop();
-        Q_EMIT changed(); // attach() or wake() opens it
+        Q_EMIT changed(); // attach() or reopenCamera() opens it
         return;
     }
     QString devicePath;
@@ -330,25 +337,79 @@ void Controller::sleep()
     if (m_asleep)
         return;
     m_asleep = true;
-    cancelCountdown();
-    m_startTimeout.stop();
-    m_started = false;
-    m_frameSize = {};
-    const int token = ++m_token;
-    m_sleepToken = token;
     log(QStringLiteral("the system is going to sleep: closing the camera"));
-    CameraWorker *worker = m_worker;
-    QMetaObject::invokeMethod(worker, [worker, token] { worker->stop(token); }, Qt::QueuedConnection);
-    Q_EMIT changed();
+    m_sleepToken = closeCamera();
 }
 
-// Back from sleep (or the sleep failed): open the camera that was showing.
+// Back from sleep (or the sleep failed): open the camera that was showing,
+// unless Camera is in the background.
 void Controller::wake()
 {
     if (!m_asleep)
         return;
     m_asleep = false;
+    if (m_background)
+        return;
     log(QStringLiteral("the system is back: opening the camera"));
+    reopenCamera();
+}
+
+// Only the app in front uses the camera. In the background it closes, so its
+// ISP powers down; a recording goes on, and the camera closes once it ends.
+void Controller::onApplicationState(Qt::ApplicationState state)
+{
+    if (state != Qt::ApplicationActive) {
+        checkBackground();
+        return;
+    }
+    m_wasActive = true;
+    m_backgroundDelay.stop();
+    if (!m_background)
+        return;
+    m_background = false;
+    if (m_asleep)
+        return; // wake() opens it
+    log(QStringLiteral("in front again: opening the camera"));
+    reopenCamera();
+}
+
+void Controller::checkBackground()
+{
+    // A window that was never in front (a compositor that does not activate
+    // windows, a test without one) keeps its camera.
+    if (m_wasActive && !m_background && QGuiApplication::applicationState() != Qt::ApplicationActive)
+        m_backgroundDelay.start();
+}
+
+void Controller::enterBackground()
+{
+    // onRecordingFinished() and endPhoto() ask again.
+    if (m_background || m_recording || m_busy || QGuiApplication::applicationState() == Qt::ApplicationActive)
+        return;
+    m_background = true;
+    if (m_asleep)
+        return; // closed already
+    log(QStringLiteral("in the background: closing the camera"));
+    closeCamera();
+}
+
+// Close the camera on its thread; CameraWorker::stopped() brings the token
+// back once it is closed.
+int Controller::closeCamera()
+{
+    cancelCountdown();
+    m_startTimeout.stop();
+    m_started = false;
+    m_frameSize = {};
+    const int token = ++m_token;
+    CameraWorker *worker = m_worker;
+    QMetaObject::invokeMethod(worker, [worker, token] { worker->stop(token); }, Qt::QueuedConnection);
+    Q_EMIT changed();
+    return token;
+}
+
+void Controller::reopenCamera()
+{
     if (!m_attached)
         return;
     const int index = m_current;
@@ -496,6 +557,7 @@ void Controller::onRecordingFinished(int token, const QString &path, const QStri
     if (error.isEmpty() && !path.isEmpty()) {
         setLastPhoto(path); Q_EMIT toast(QStringLiteral("Saved video"));
     } else Q_EMIT toast(error.isEmpty() ? QStringLiteral("Couldn't save video") : error);
+    checkBackground();
 }
 
 void Controller::onStillDone(int token, const QString &path, QSize size, const QString &error)
@@ -519,6 +581,7 @@ void Controller::endPhoto()
     m_photoTimeout.stop();
     m_busy = false;
     Q_EMIT busyChanged();
+    checkBackground();
 }
 
 void Controller::setLastPhoto(const QString &path)

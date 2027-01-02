@@ -74,6 +74,10 @@ user-pointer buffers), so there is no zero-copy path through Qt here.
   the camera (a recording is finished and kept, a photo in progress is called
   off), then lets the lock go, and opens the camera again once the system is
   back. Without a system bus or logind the camera runs as before.
+- Only the app in front uses the camera: a second after another window or the
+  home screen takes over, Camera closes it (the last picture stays) and opens
+  it again when it comes back. A recording goes on in the background, and the
+  camera closes once it ends; a photo in progress is finished first.
 - SIGINT and SIGTERM quit through the event loop, so the camera is stopped
   and closed as on a normal quit. Nodes Qt could not list because they can't
   be opened (permissions) are logged with the reason.

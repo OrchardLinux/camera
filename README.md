@@ -39,8 +39,9 @@ interface (`org.gtk.Actions`), with the actions `camera` (a camera's name:
 Camera's own name works too: `--dest org.orchardlinux.camera --object-path
 /org/orchardlinux/camera`. Two cameras with the same name are told apart by
 their node (`USB (video2)`); an unknown name answers with an error that lists
-the cameras. `OMACAM_FPS=1 omacam` prints the frame rate shown, once a
-second, on stderr.
+the cameras. `photo` needs Camera in front: in the background its camera is
+closed, and the action answers with an error. `OMACAM_FPS=1 omacam` prints the
+frame rate shown, once a second, on stderr.
 
 Adapted from John Beatty's ([johnbeatty](https://github.com/johnbeatty)) camera app
 ([johnbeatty/camera](https://github.com/johnbeatty/camera), MIT): its
